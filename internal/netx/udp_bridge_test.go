@@ -1,3 +1,10 @@
+//go:build !windows
+
+// udp_bridge tests rely on rapid UDP port reuse (SO_REUSEPORT). Windows lacks
+// SO_REUSEPORT, so the bridge-rotation tests are flaky there (port-release
+// timing). p2punch's easyp2p does not use udp_bridge, so skip on Windows.
+// Linux/macOS keep full coverage.
+
 package netx
 
 import (
