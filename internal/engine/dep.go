@@ -22,15 +22,17 @@ const (
 
 // DefaultModes is the try-order when -modes is omitted:
 //
-//	lan    — same-subnet multicast (<200ms)
-//	v6     — IPv6 direct (no NAT) → QUIC
-//	v4-udp — IPv4 UDP hole punch (NAT-aware) → QUIC
-//	v4-tcp — IPv4 TCP hole punch (birthday paradox)
-var DefaultModes = []string{"lan", "v6", "v4-udp", "v4-tcp"}
+//	lan     — same-subnet multicast (<200ms)
+//	tcp-v6  — IPv6 TCP direct probe (no NAT; most reliable v6 path)
+//	quic-v6 — IPv6 UDP6 + QUIC direct (fallback if tcp-v6 unusable)
+//	quic-v4 — IPv4 UDP hole punch (NAT-aware) + QUIC
+//	tcp-v4  — IPv4 TCP hole punch (birthday paradox)
+var DefaultModes = []string{"lan", "tcp-v6", "quic-v6", "quic-v4", "tcp-v4"}
 
-// AllModes is the set of valid mode names. Note: no "v4-relay" — p2punch is
-// pure P2P with no relay fallback.
-var AllModes = map[string]bool{"lan": true, "v6": true, "v4-udp": true, "v4-tcp": true}
+// AllModes is the set of valid mode names. Note: no relay — p2punch is pure P2P.
+var AllModes = map[string]bool{
+	"lan": true, "tcp-v6": true, "quic-v6": true, "quic-v4": true, "tcp-v4": true,
+}
 
 // Deps holds mode-function dependencies.
 type Deps struct {

@@ -13,7 +13,7 @@ import (
 
 // ModeV4UDP: IPv4 UDP hole punch (NAT-aware, low-TTL/爬TTL, 600-port birthday
 // paradox) → QUIC upgrade. This is p2punch's primary NAT-traversal mode.
-func ModeV4UDP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]byte, error) {
+func ModeV4QUIC(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]byte, error) {
 	info, err := easyp2p.Easy_P2P_MP(ctx, "udp4", "", deps.Room, false, nil, logWriter(deps), nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("v4-udp punch: %w", err)

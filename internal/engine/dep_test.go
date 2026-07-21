@@ -7,14 +7,14 @@ func TestParseModes_Default(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 4 || got[0] != "lan" || got[3] != "v4-tcp" {
+	if len(got) != 5 || got[0] != "lan" || got[1] != "tcp-v6" || got[4] != "tcp-v4" {
 		t.Fatalf("default chain wrong: %v", got)
 	}
 }
 
 func TestParseModes_Explicit(t *testing.T) {
-	got, _ := ParseModes("lan,v4-udp")
-	if len(got) != 2 || got[0] != "lan" || got[1] != "v4-udp" {
+	got, _ := ParseModes("lan,tcp-v6")
+	if len(got) != 2 || got[0] != "lan" || got[1] != "tcp-v6" {
 		t.Fatalf("got %v", got)
 	}
 }
