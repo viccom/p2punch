@@ -117,6 +117,27 @@ func isWindowsReservedName(name string) bool {
 	return false
 }
 
+// uniqueCreate 原子创建文件：原名冲突（已存在或并发同时创建）则加 " (N)" 序号重试。
+// 用 O_EXCL 保证并发安全（H-NEW-3：防同端并发收同名文件时 truncate+交错 io.Copy 致损坏）。
+func uniqueCreate(name string) (*os.File, string, error) {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 0; i < 10000; i++ {
+		cand := name
+		if i > 0 {
+			cand = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		}
+		f, err := os.OpenFile(cand, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return f, cand, nil
+		}
+		if !os.IsExist(err) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("too many name collisions for %s", name)
+}
+
 // HandleFileRX receives a QUIC file stream and saves it to the current directory.
 // onComplete is invoked after a successful save (may be nil); savePath is the
 // absolute on-disk path of the saved file.
@@ -156,7 +177,9 @@ func HandleFileRX(st net.Conn, onComplete func(fileName, savePath string, size i
 		return
 	}
 
-	out, err := os.Create(fileName)
+	// H-NEW-3：uniqueCreate 原子创建 + 序号唯一化，防并发同名写竞态。
+	// 并发同名时第二个存为 "name (1).ext"，内容不再交错损坏。
+	out, saveName, err := uniqueCreate(fileName)
 	if err != nil {
 		log.Printf("[RECV] create %s: %v", fileName, err)
 		return
@@ -168,15 +191,15 @@ func HandleFileRX(st net.Conn, onComplete func(fileName, savePath string, size i
 	elapsed := time.Since(start)
 	if copyErr != nil {
 		// 网络/连接中断：删除残缺半成品，不触发 onComplete——失败不得上报为成功。
-		_ = os.Remove(fileName)
+		_ = os.Remove(saveName)
 		log.Printf("[RECV] %s FAILED: copy aborted at %s / %s: %v",
-			fileName, netutil.FormatSize(written), netutil.FormatSize(int64(fileSize)), copyErr)
+			saveName, netutil.FormatSize(written), netutil.FormatSize(int64(fileSize)), copyErr)
 		return
 	}
 	mbps := float64(written) * 8 / elapsed.Seconds() / 1_000_000
 	log.Printf("[RECV] %s saved: %s in %v = %.2f Mbps",
-		fileName, netutil.FormatSize(written), elapsed.Round(time.Millisecond), mbps)
+		saveName, netutil.FormatSize(written), elapsed.Round(time.Millisecond), mbps)
 	if onComplete != nil {
-		onComplete(fileName, absPath(fileName), int64(written), elapsed)
+		onComplete(saveName, absPath(saveName), int64(written), elapsed)
 	}
 }

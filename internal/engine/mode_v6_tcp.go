@@ -190,7 +190,13 @@ func tcpDialRaceV6(ctx context.Context, peerAddrs []*net.TCPAddr, timeout time.D
 		go func(p *net.TCPAddr) {
 			c, e := dialer.DialContext(ctx, "tcp6", p.String())
 			if e == nil {
-				ch <- res{c.(*net.TCPConn), nil}
+				tc, ok := c.(*net.TCPConn)
+				if !ok {
+					c.Close()
+					ch <- res{nil, errors.New("v6-tcp: dialed conn not TCP6")}
+				} else {
+					ch <- res{tc, nil}
+				}
 			} else {
 				ch <- res{nil, e}
 			}

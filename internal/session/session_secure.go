@@ -55,7 +55,7 @@ func newSecureSession(ctx context.Context, out *Outcome, opts *sessionOpts) (Ses
 		done:     make(chan struct{}),
 	}
 	// Derive s.ctx now so CreateTunnel / SendText etc. can use it before Run.
-	// Run will replace this with a ctx derived from its own argument.
+	// Run 复用此 s.ctx（H1：不再替换，避免与 CreateTunnel/Close 并发读 s.ctx 的数据竞争）。
 	s.ctx, s.cancel = context.WithCancel(ctx)
 
 	// Open the main control stream synchronously so NewSession returns a
@@ -313,7 +313,13 @@ func (s *secureSession) Run(_ context.Context) error {
 					})
 				}(st)
 			case tunnel.TCPMagic, tunnel.UDPMagic:
-				s.tm.HandleDataStream(magic, st)
+				// H-NEW-1：异步分发（与 File/Speedtest 一致），避免 HandleDataStream 同步读
+				// tunnelID 阻塞 accept loop（buggy peer 写一半停会挂死整个 session）
+				streamWG.Add(1)
+				go func(magic uint32, st net.Conn) {
+					defer streamWG.Done()
+					s.tm.HandleDataStream(magic, st)
+				}(magic, st)
 			default:
 				streamWG.Add(1)
 				go func(st net.Conn, init []byte) {

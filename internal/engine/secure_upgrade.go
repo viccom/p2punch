@@ -38,7 +38,10 @@ type lineWriter struct {
 func (w *lineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// 防 buf 无界增长：secure/easyp2p 按行写，正常远小于上限；理论无 \n 时超限丢弃半行
+	// 防 buf 无界增长：单次超大 Write 截断；累积超限丢弃半行
+	if len(p) > 64*1024 {
+		p = p[:64*1024]
+	}
 	if len(w.buf)+len(p) > 64*1024 {
 		w.buf = w.buf[:0]
 	}

@@ -292,7 +292,7 @@ func (a *App) ListTunnelConfigs() []TunnelConfigView {
 			AppProto: c.AppProto, User: c.User,
 		}
 		for _, t := range runtime {
-			if t.LocalPort == c.LocalPort {
+			if t.LocalPort == c.LocalPort && t.Protocol == c.Protocol {
 				v.ID, v.BytesIn, v.BytesOut, v.Active = t.ID, t.BytesIn, t.BytesOut, true
 				break
 			}

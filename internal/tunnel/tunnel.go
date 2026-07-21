@@ -217,6 +217,10 @@ func (m *Manager) AcceptRemote(fields []string) error {
 		return fmt.Errorf("invalid uid %q: %w", fields[0], err)
 	}
 	proto := fields[1]
+	if proto != "tcp" && proto != "udp" {
+		m.send(fmt.Sprintf("TUNNEL:ERR:%d:bad-protocol", uid))
+		return fmt.Errorf("invalid protocol %q", proto)
+	}
 	var lport, rport int
 	if _, err := fmt.Sscanf(fields[2], "%d", &lport); err != nil {
 		return fmt.Errorf("invalid localPort %q: %w", fields[2], err)

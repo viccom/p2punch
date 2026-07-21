@@ -76,23 +76,23 @@ func (t *Tunnel) bridgeTCP(mux StreamOpener, local *net.TCPConn) {
 		return
 	}
 
-	// Bidirectional copy
+	// C-NEW-1：去掉多余的内层 go func——bridgeTCP 由调用者 go 起跑（tcp.go accept 循环），
+	// 此处直接阻塞到 copy 结束，使 defer untrackConn 在转发结束后才触发，stop 才能关活跃 st/local。
+	// 原内层 go func 致函数立即 return、defer 提前触发，C3 在 initiator-TCP 分支失效。
+	defer st.Close()
+	defer local.Close()
+	done := make(chan struct{}, 2)
 	go func() {
-		defer st.Close()
-		defer local.Close()
-		done := make(chan struct{}, 2)
-		go func() {
-			n, _ := io.Copy(st, local)
-			t.addOut(uint64(n))
-			done <- struct{}{}
-		}()
-		go func() {
-			n, _ := io.Copy(local, st)
-			t.addIn(uint64(n))
-			done <- struct{}{}
-		}()
-		<-done
+		n, _ := io.Copy(st, local)
+		t.addOut(uint64(n))
+		done <- struct{}{}
 	}()
+	go func() {
+		n, _ := io.Copy(local, st)
+		t.addIn(uint64(n))
+		done <- struct{}{}
+	}()
+	<-done
 }
 
 // handleTCPStream handles an incoming TCP data stream (acceptor side).
