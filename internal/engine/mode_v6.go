@@ -121,7 +121,10 @@ func ModeV6QUIC(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyL
 func discoverGlobalIPv6Addrs() []string {
 	var out []string
 	for _, la := range netutil.DiscoverAllLocalAddrs() {
-		if la.IsIPv6 && la.IP.IsGlobalUnicast() {
+		// IsGlobalUnicast() returns true for ULA (fc00::/7, e.g. fda9:: —
+		// Tailscale/ZeroTier private IPv6) — those are NOT routable cross-network,
+		// so also exclude IsPrivate().
+		if la.IsIPv6 && la.IP.IsGlobalUnicast() && !la.IP.IsPrivate() {
 			out = append(out, la.IP.String())
 		}
 	}

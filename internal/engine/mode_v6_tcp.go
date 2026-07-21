@@ -17,16 +17,18 @@ import (
 )
 
 // ModeV6TCP: IPv6 direct connection over TCP6 (no NAT, no STUN, no hole-punch).
-// The most reliable IPv6 path — plain TCP6 is verified end-to-end reachable
-// (unlike UDP6+QUIC whose handshake proved fragile on Windows).
+// The most reliable IPv6 path — plain TCP6 is verified end-to-end reachable.
 //
-// Flow:
-//  1. Enumerate all local GUAs
-//  2. Bind a TCP6 listener on [::]:port (random)
-//  3. ECDHE → MQTT-exchange GUAs+port+pubkey
-//  4. Deterministic role (lexicographic): server accepts, client dials
-//  5. Client races dials to every server GUA (handles multi-GUA peers)
-//  6. sharedKey wraps the TCP conn with AES-256-GCM in the session layer
+// Uses a BIDIRECTIONAL probe: BOTH peers listen+accept AND dial each other,
+// first successful connection wins. This is mandatory because IPv6 routing is
+// frequently ASYMMETRIC (A→B reachable but B→A not, or vice versa — see
+// NAT_P2P_PRACTICAL_GUIDE). A one-way role (server-only / client-only) fails
+// whenever the chosen direction is the blocked one. Bidirectional covers both.
+//
+// Pairing: in the asymmetric case only ONE direction succeeds, so both peers'
+// race independently settles on the same (only) connection — naturally paired.
+// (Both-directions-reachable case is rare; if it ever mismatches we'd add a
+// deterministic preference then.)
 func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]byte, error) {
 	guas := discoverGlobalIPv6Addrs()
 	log.Printf("[v6-tcp] local GUAs (%d): %v", len(guas), guas)
@@ -90,32 +92,69 @@ func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 		return nil, nil, errors.New("v6-tcp: no valid peer IPv6 address")
 	}
 
-	// Deterministic role: server accepts (keeps its listener), client dials.
-	// Since IPv6 is end-to-end reachable, the client→server direction always
-	// works; no need for fragile bidirectional/role-less races.
-	isServer := strings.Join(sortedCopy(localAddrs), ",") < strings.Join(sortedCopy(remote.Addrs), ",")
-	log.Printf("[v6-tcp] role: %s", map[bool]string{true: "server (accept)", false: "client (dial)"}[isServer])
-
-	var tcpConn *net.TCPConn
-	if isServer {
-		tcpConn, err = tcpAcceptV6(ln, 15*time.Second)
-	} else {
-		ln.Close() // client doesn't accept; close listener to free port
-		tcpConn, err = tcpDialRaceV6(peerAddrs, 15*time.Second)
-	}
+	log.Printf("[v6-tcp] bidirectional probe: accept + dial %d addr(s), timeout 15s", len(peerAddrs))
+	tcpConn, via, err := tcpProbeV6Bidirectional(ln, peerAddrs, 15*time.Second)
 	if err != nil {
+		log.Printf("[v6-tcp] ✗ failed: %v", err)
 		return nil, nil, fmt.Errorf("v6-tcp connect: %w", err)
 	}
 	transport.TuneTCPConn(tcpConn)
-	log.Printf("[v6-tcp] ✓ connected %s ↔ %s", tcpConn.LocalAddr(), tcpConn.RemoteAddr())
+	log.Printf("[v6-tcp] ✓ connected via %s: %s ↔ %s", via, tcpConn.LocalAddr(), tcpConn.RemoteAddr())
 
 	return &session.Outcome{
 		TCPConn:   tcpConn,
 		Transport: "tcp",
-		IsServer:  isServer,
 		Local:     tcpConn.LocalAddr(),
 		Remote:    tcpConn.RemoteAddr(),
 	}, sharedKey, nil
+}
+
+// tcpProbeV6Bidirectional runs accept (peer→me) and dial (me→peer) concurrently;
+// first successful connection wins. Robust against asymmetric IPv6 routing.
+func tcpProbeV6Bidirectional(ln net.Listener, peerAddrs []*net.TCPAddr, timeout time.Duration) (*net.TCPConn, string, error) {
+	type res struct {
+		conn *net.TCPConn
+		via  string
+	}
+	ch := make(chan res, 2)
+
+	go func() {
+		c, err := tcpAcceptV6(ln, timeout)
+		if err != nil {
+			ch <- res{nil, "accept: " + err.Error()}
+			return
+		}
+		ch <- res{c, "accept (peer→me)"}
+	}()
+	go func() {
+		c, err := tcpDialRaceV6(peerAddrs, timeout)
+		if err != nil {
+			ch <- res{nil, "dial: " + err.Error()}
+			return
+		}
+		ch <- res{c, "dial (me→peer)"}
+	}()
+
+	var winner *net.TCPConn
+	var via string
+	var errs []string
+	for i := 0; i < 2; i++ {
+		r := <-ch
+		if r.conn != nil {
+			if winner == nil {
+				winner = r.conn
+				via = r.via
+			} else {
+				r.conn.Close() // loser
+			}
+		} else {
+			errs = append(errs, r.via)
+		}
+	}
+	if winner != nil {
+		return winner, via, nil
+	}
+	return nil, "", fmt.Errorf("both directions failed: %s", strings.Join(errs, "; "))
 }
 
 // tcpAcceptV6 accepts one incoming TCP6 connection within timeout.
