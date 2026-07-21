@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"sort"
 	"strings"
@@ -21,27 +22,23 @@ import (
 
 // ModeV6: IPv6 direct connection (no NAT) → QUIC over udp6.
 //
-// Unlike v4 modes (which use gonc's STUN-based hole punching), IPv6 has no
-// NAT: the local GUA is globally reachable. So we exchange ALL local GUAs
-// over MQTT and dial directly. gonc's Easy_P2P_MP fails for udp6 because its
-// address discovery relies on STUN, and public STUN servers are IPv4-only —
-// udp6 STUN dial fails, yielding "no common usable network types".
-//
+// IPv6 has no NAT: the local GUA is globally reachable, so no STUN/hole-punch.
 // Flow:
 //  1. Enumerate all local GUAs (exclude link-local/loopback/ULA)
-//  2. Bind one UDP6 socket on [::] (kernel picks source GUA when dialing)
-//  3. ECDHE keypair → publish GUAs+port + pubkey over MQTT, receive peer's
-//  4. Derive PFS shared key from peer's pubkey
-//  5. Deterministic role (lexicographic, both sides agree)
-//  6. server: quic listen+accept; client: race-dial every peer GUA, keep first
+//  2. Bind UDP6 socket on [::] (kernel picks source GUA per route)
+//  3. ECDHE keypair → MQTT-exchange GUAs+port+pubkey with peer
+//  4. Derive PFS shared key
+//  5. Bidirectional QUIC race: BOTH peers listen (accept incoming) AND dial
+//     every peer GUA — first connection wins. No fragile one-way role:
+//     if one direction is firewalled but the other is reachable, still connects.
+//  6. Deterministic isServer (lexicographic) only for main-stream coordination.
 func ModeV6(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]byte, error) {
 	guas := discoverGlobalIPv6Addrs()
+	log.Printf("[v6] local GUAs (%d): %v", len(guas), guas)
 	if len(guas) == 0 {
 		return nil, nil, errors.New("v6: no global unicast IPv6 address on this host")
 	}
 
-	// Bind UDP6 on [::] — listens on all IPv6 interfaces; the kernel selects
-	// the source GUA per-route when the peer dials in / we dial out.
 	udpConn, err := net.ListenUDP("udp6", &net.UDPAddr{Port: deps.ListenPort})
 	if err != nil {
 		return nil, nil, fmt.Errorf("v6 udp6 listen: %w", err)
@@ -49,31 +46,30 @@ func ModeV6(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]b
 	transport.ClearUDPDeadlines(udpConn)
 	transport.TuneUDPBuffers(udpConn)
 	port := udpConn.LocalAddr().(*net.UDPAddr).Port
-
 	localAddrs := make([]string, 0, len(guas))
 	for _, gua := range guas {
 		localAddrs = append(localAddrs, net.JoinHostPort(gua, fmt.Sprint(port)))
 	}
+	log.Printf("[v6] UDP6 socket bound %s, advertising %v", udpConn.LocalAddr(), localAddrs)
 
-	// ECDHE keypair for PFS transport key.
 	myKey, err := crypto.GenerateECDHEKey()
 	if err != nil {
 		udpConn.Close()
 		return nil, nil, fmt.Errorf("v6 ecdhe: %w", err)
 	}
 
-	// MQTT exchange: publish all local GUAs + pubkey, receive peer's.
 	local := &easyp2p.IPv6DirectPayload{
 		Addrs:  localAddrs,
 		PubKey: base64.StdEncoding.EncodeToString(myKey.PublicKeyBytes()),
 	}
+	log.Printf("[v6] exchanging addresses over MQTT (room=%s)...", deps.Room)
 	remote, err := easyp2p.ExchangeIPv6Address(ctx, deps.Room, local, 60*time.Second, logWriter(deps))
 	if err != nil {
 		udpConn.Close()
 		return nil, nil, err
 	}
+	log.Printf("[v6] peer GUAs (%d): %v", len(remote.Addrs), remote.Addrs)
 
-	// Derive shared key from peer's ECDHE pubkey.
 	peerPubBytes, err := base64.StdEncoding.DecodeString(remote.PubKey)
 	if err != nil {
 		udpConn.Close()
@@ -90,10 +86,6 @@ func ModeV6(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]b
 		return nil, nil, fmt.Errorf("v6 ecdh: %w", err)
 	}
 
-	// Deterministic role: lexicographic comparison of sorted address lists
-	// (both peers compute the same isServer — A<→B agree).
-	isServer := strings.Join(sortedCopy(localAddrs), ",") < strings.Join(sortedCopy(remote.Addrs), ",")
-
 	peerAddrs := make([]*net.UDPAddr, 0, len(remote.Addrs))
 	for _, a := range remote.Addrs {
 		if udp, e := net.ResolveUDPAddr("udp6", a); e == nil {
@@ -105,16 +97,18 @@ func ModeV6(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]b
 		return nil, nil, errors.New("v6: no valid peer IPv6 address")
 	}
 
-	var quicConn *quic.Conn
-	if isServer {
-		quicConn, err = quicUpgrade(udpConn, nil, true) // listen + accept
-	} else {
-		quicConn, err = quicDialRaceV6(udpConn, peerAddrs, 12*time.Second)
-	}
+	log.Printf("[v6] bidirectional QUIC race: listen + dial %d peer addr(s), timeout 15s", len(peerAddrs))
+	quicConn, via, err := quicConnectV6Race(udpConn, peerAddrs, 15*time.Second)
 	if err != nil {
 		udpConn.Close()
+		log.Printf("[v6] ✗ race failed: %v", err)
 		return nil, nil, fmt.Errorf("v6 quic: %w", err)
 	}
+	log.Printf("[v6] ✓ connected via %s", via)
+
+	// Deterministic role ONLY for main-stream coordination (who OpenStream vs
+	// AcceptStream on the established conn). The conn itself is bidirectional-raced.
+	isServer := strings.Join(sortedCopy(localAddrs), ",") < strings.Join(sortedCopy(remote.Addrs), ",")
 
 	return &session.Outcome{
 		QuicConn:  quicConn,
@@ -126,9 +120,8 @@ func ModeV6(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]b
 	}, sharedKey, nil
 }
 
-// discoverGlobalIPv6Addrs returns all globally-routable IPv6 addresses (GUAs)
-// on this host — excludes link-local (fe80::), loopback (::1), and ULA
-// (fc00::/7, private, not reachable cross-network).
+// discoverGlobalIPv6Addrs returns all globally-routable IPv6 addresses (GUAs),
+// excluding link-local (fe80::), loopback (::1), and ULA (fc00::/7).
 func discoverGlobalIPv6Addrs() []string {
 	var out []string
 	for _, la := range netutil.DiscoverAllLocalAddrs() {
@@ -145,47 +138,69 @@ func sortedCopy(s []string) []string {
 	return cp
 }
 
-// quicDialRaceV6 concurrently dials each peer GUA over the shared udp6 socket
-// and returns the first successful connection, closing the losers. Used by the
-// IPv6 client side to handle multi-GUA peers (stable + privacy/temp + multi-NIC).
-func quicDialRaceV6(udpConn *net.UDPConn, peerAddrs []*net.UDPAddr, timeout time.Duration) (*quic.Conn, error) {
+// quicConnectV6Race does a BIDIRECTIONAL race over one udp6 socket:
+//   - listens + Accepts incoming (peer dials us)
+//   - concurrently dials every peer GUA (we dial peer)
+//
+// First successful connection wins. Robust against asymmetric firewalling:
+// if A→B is blocked but B→A is reachable (or vice versa), still connects.
+// The caller computes a separate deterministic role only for main-stream
+// Open/Accept coordination.
+func quicConnectV6Race(udpConn *net.UDPConn, peerAddrs []*net.UDPAddr, timeout time.Duration) (*quic.Conn, string, error) {
 	if len(peerAddrs) == 0 {
-		return nil, errors.New("no peer addrs")
+		return nil, "", errors.New("no peer addrs")
 	}
 	tlsConf := transport.GenerateQUICTLS()
 	quicCfg := transport.TuneQUIC()
 	tr := &quic.Transport{Conn: udpConn}
+	ln, err := tr.Listen(tlsConf, quicCfg)
+	if err != nil {
+		tr.Close()
+		return nil, "", fmt.Errorf("listen: %w", err)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	type res struct {
 		conn *quic.Conn
+		via  string
 		err  error
 	}
-	ch := make(chan res, len(peerAddrs))
+	acceptCh := make(chan res, 1)
+	dialCh := make(chan res, len(peerAddrs))
+
+	// Inbound: peer dials us.
+	go func() {
+		c, e := ln.Accept(ctx)
+		acceptCh <- res{c, "accept-incoming", e}
+	}()
+	// Outbound: we dial each peer GUA.
 	for _, peer := range peerAddrs {
 		go func(p *net.UDPAddr) {
-			conn, err := tr.Dial(ctx, p, tlsConf, quicCfg)
-			ch <- res{conn, err}
+			c, e := tr.Dial(ctx, p, tlsConf, quicCfg)
+			dialCh <- res{c, "dial " + p.String(), e}
 		}(peer)
 	}
 
-	var firstConn *quic.Conn
-	var lastErr error
-	for i := 0; i < len(peerAddrs); i++ {
-		r := <-ch
-		if r.err == nil {
-			if firstConn == nil {
-				firstConn = r.conn
-			} else {
-				r.conn.CloseWithError(0, "")
+	total := 1 + len(peerAddrs)
+	var errs []string
+	for received := 0; received < total; received++ {
+		select {
+		case r := <-acceptCh:
+			if r.err == nil {
+				ln.Close()
+				return r.conn, r.via, nil
 			}
-		} else {
-			lastErr = r.err
+			errs = append(errs, "accept: "+r.err.Error())
+		case r := <-dialCh:
+			if r.err == nil {
+				ln.Close()
+				return r.conn, r.via, nil
+			}
+			errs = append(errs, r.via+": "+r.err.Error())
 		}
 	}
-	if firstConn != nil {
-		return firstConn, nil
-	}
-	return nil, lastErr
+	ln.Close()
+	return nil, "", fmt.Errorf("all paths failed: %s", strings.Join(errs, "; "))
 }
