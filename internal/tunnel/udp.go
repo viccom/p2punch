@@ -12,6 +12,14 @@ import (
 // clientTTL is how long we remember a client's address for response routing.
 const clientTTL = 30 * time.Second
 
+// udpForwardConcurrency 限制 acceptor 侧 per-frame 并发 socket 数（H-NEW-4：防 FD 耗尽）。
+// 超出时丢弃新帧（UDP best-effort，丢弃优于 FD 耗尽致新连接失败）。
+const udpForwardConcurrency = 256
+
+// udpForwardReadTimeout 是 per-frame socket 首响应读超时（原 30s 过长；DNS/游戏响应 <1s）。
+// 缩短也使 stop() 后 in-flight socket 在有界时间内自然回收。
+const udpForwardReadTimeout = 5 * time.Second
+
 type clientAddr struct {
 	addr     net.Addr
 	lastSeen time.Time
@@ -214,6 +222,8 @@ func handleUDPStream(t *Tunnel, st net.Conn, _ bool) {
 	}
 
 	done := make(chan struct{})
+	// H-NEW-4：信号量限 per-frame 并发 socket 数，防高并发（如 DNS forwarding）FD 耗尽。
+	sem := make(chan struct{}, udpForwardConcurrency)
 	go func() {
 		defer close(done)
 		buf := make([]byte, udpHeaderSize+udpMaxData)
@@ -237,8 +247,16 @@ func handleUDPStream(t *Tunnel, st net.Conn, _ bool) {
 			copy(payload, buf[udpHeaderSize:udpHeaderSize+dataLen])
 			t.addIn(uint64(dataLen))
 
+			// 并发上限：满则丢弃该帧（UDP best-effort，丢弃优于 FD 耗尽）。
+			select {
+			case sem <- struct{}{}:
+			default:
+				log.Printf("[tunnel] %s udp forward concurrency cap reached, drop frame (key=%d)", t.StringID(), key)
+				continue
+			}
 			// Handle this request in its own goroutine with its own socket.
 			go func(key uint32, payload []byte) {
+				defer func() { <-sem }()
 				sock, err := net.DialUDP("udp", nil, remoteAddr)
 				if err != nil {
 					log.Printf("[tunnel] %s udp dial: %v", t.StringID(), err)
@@ -249,7 +267,7 @@ func handleUDPStream(t *Tunnel, st net.Conn, _ bool) {
 					log.Printf("[tunnel] %s udp send: %v", t.StringID(), err)
 					return
 				}
-				sock.SetReadDeadline(time.Now().Add(30 * time.Second))
+				sock.SetReadDeadline(time.Now().Add(udpForwardReadTimeout))
 				resp := make([]byte, udpMaxData)
 				for {
 					n, err := sock.Read(resp)
