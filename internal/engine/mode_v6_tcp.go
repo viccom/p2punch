@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"strings"
 	"time"
@@ -16,22 +15,14 @@ import (
 	"p2punch/internal/transport"
 )
 
-// ModeV6TCP: IPv6 direct connection over TCP6 (no NAT, no STUN, no hole-punch).
-// The most reliable IPv6 path — plain TCP6 is verified end-to-end reachable.
+// ModeV6TCP: IPv6 direct connection over TCP6 (no NAT, no STUN, no hole-punch)
+// + secure(TLS) + yamux。最可靠的 IPv6 路径——plain TCP6 端到端验证可达。
 //
-// Uses a BIDIRECTIONAL probe: BOTH peers listen+accept AND dial each other,
-// first successful connection wins. This is mandatory because IPv6 routing is
-// frequently ASYMMETRIC (A→B reachable but B→A not, or vice versa — see
-// NAT_P2P_PRACTICAL_GUIDE). A one-way role (server-only / client-only) fails
-// whenever the chosen direction is the blocked one. Bidirectional covers both.
-//
-// Pairing: in the asymmetric case only ONE direction succeeds, so both peers'
-// race independently settles on the same (only) connection — naturally paired.
-// (Both-directions-reachable case is rare; if it ever mismatches we'd add a
-// deterministic preference then.)
+// 双向 probe：BOTH peers listen+accept AND dial，first successful wins。IPv6 路由
+// 常非对称（A→B 通但 B→A 不通）。单向角色在阻塞方向必败，双向覆盖两者。非对称时
+// 只一个方向成功，两端 race 各自落到同一（唯一）连接——天然配对。
 func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLen]byte, error) {
 	guas := discoverGlobalIPv6Addrs()
-	log.Printf("[v6-tcp] local GUAs (%d): %v", len(guas), guas)
 	if len(guas) == 0 {
 		return nil, nil, errors.New("v6-tcp: no global unicast IPv6 address")
 	}
@@ -45,26 +36,21 @@ func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 	for _, gua := range guas {
 		localAddrs = append(localAddrs, net.JoinHostPort(gua, fmt.Sprint(port)))
 	}
-	log.Printf("[v6-tcp] listener %s, advertising %v", ln.Addr(), localAddrs)
 
 	myKey, err := crypto.GenerateECDHEKey()
 	if err != nil {
 		ln.Close()
 		return nil, nil, fmt.Errorf("v6-tcp ecdhe: %w", err)
 	}
-
 	local := &easyp2p.IPv6DirectPayload{
 		Addrs:  localAddrs,
 		PubKey: base64.StdEncoding.EncodeToString(myKey.PublicKeyBytes()),
 	}
-	log.Printf("[v6-tcp] exchanging addresses over MQTT (room=%s)...", deps.Room)
 	remote, err := easyp2p.ExchangeIPv6Address(ctx, deps.Room, local, 60*time.Second, logWriter(deps))
 	if err != nil {
 		ln.Close()
 		return nil, nil, err
 	}
-	log.Printf("[v6-tcp] peer GUAs (%d): %v", len(remote.Addrs), remote.Addrs)
-
 	peerPubBytes, err := base64.StdEncoding.DecodeString(remote.PubKey)
 	if err != nil {
 		ln.Close()
@@ -92,20 +78,23 @@ func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 		return nil, nil, errors.New("v6-tcp: no valid peer IPv6 address")
 	}
 
-	log.Printf("[v6-tcp] bidirectional probe: accept + dial %d addr(s), timeout 15s", len(peerAddrs))
-	tcpConn, via, err := tcpProbeV6Bidirectional(ln, peerAddrs, 15*time.Second)
+	tcpConn, _, err := tcpProbeV6Bidirectional(ln, peerAddrs, 15*time.Second)
 	if err != nil {
-		log.Printf("[v6-tcp] ✗ failed: %v", err)
 		return nil, nil, fmt.Errorf("v6-tcp connect: %w", err)
 	}
 	transport.TuneTCPConn(tcpConn)
-	log.Printf("[v6-tcp] ✓ connected via %s: %s ↔ %s", via, tcpConn.LocalAddr(), tcpConn.RemoteAddr())
 
+	isClient := strings.Join(sortedCopy(localAddrs), ",") < strings.Join(sortedCopy(remote.Addrs), ",")
+	mux, err := secureUpgrade(ctx, tcpConn, sharedKey, isClient, false, logWriter(deps))
+	if err != nil {
+		tcpConn.Close()
+		return nil, nil, fmt.Errorf("v6-tcp secure: %w", err)
+	}
 	return &session.Outcome{
-		TCPConn:   tcpConn,
-		Transport: "tcp",
-		Local:     tcpConn.LocalAddr(),
-		Remote:    tcpConn.RemoteAddr(),
+		Mux:      mux,
+		IsClient: isClient,
+		Local:    tcpConn.LocalAddr(),
+		Remote:   tcpConn.RemoteAddr(),
 	}, sharedKey, nil
 }
 

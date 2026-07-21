@@ -5,12 +5,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/quic-go/quic-go"
 
 	"p2punch/internal/netutil"
 )
@@ -50,9 +49,9 @@ func absPath(p string) string {
 // cannot exhaust memory with an oversized transfer.
 const MaxFileSize = 1 << 30
 
-// SendFileQUICResult sends a file and returns structured results.
+// SendFile sends a file over a new mux stream and returns structured results.
 // The caller is responsible for cleaning up the file afterwards.
-func SendFileQUICResult(conn *quic.Conn, path string) (FileTransferResult, error) {
+func SendFile(mux StreamMux, path string) (FileTransferResult, error) {
 	SpeedtestActive.Store(true)
 	defer SpeedtestActive.Store(false)
 
@@ -69,7 +68,7 @@ func SendFileQUICResult(conn *quic.Conn, path string) (FileTransferResult, error
 	fileName := filepath.Base(path)
 	fileSize := fi.Size()
 
-	st, err := conn.OpenStream()
+	st, err := mux.OpenStream()
 	if err != nil {
 		return FileTransferResult{}, fmt.Errorf("open stream: %w", err)
 	}
@@ -124,7 +123,7 @@ func isWindowsReservedName(name string) bool {
 // HandleFileRX receives a QUIC file stream and saves it to the current directory.
 // onComplete is invoked after a successful save (may be nil); savePath is the
 // absolute on-disk path of the saved file.
-func HandleFileRX(st *quic.Stream, onComplete func(fileName, savePath string, size int64, elapsed time.Duration)) {
+func HandleFileRX(st net.Conn, onComplete func(fileName, savePath string, size int64, elapsed time.Duration)) {
 	header := make([]byte, 2+256+8)
 	if _, err := io.ReadFull(st, header[:2]); err != nil {
 		log.Printf("[RECV] file header: %v", err)

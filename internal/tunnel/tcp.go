@@ -5,16 +5,14 @@ import (
 	"io"
 	"log"
 	"net"
-
-	"github.com/quic-go/quic-go"
 )
 
 // StartTCPListener starts a TCP listener for the tunnel (initiator side).
 //
-// For each accepted connection, opens a new QUIC stream and bridges
+// For each accepted connection, opens a new mux stream and bridges
 // the local TCP connection to the remote peer through it.
 // Blocks until t.done is closed.
-func StartTCPListener(t *Tunnel, conn *quic.Conn) error {
+func StartTCPListener(t *Tunnel, mux StreamOpener) error {
 	addr := fmt.Sprintf(":%d", t.Params.LocalPort)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -36,16 +34,16 @@ func StartTCPListener(t *Tunnel, conn *quic.Conn) error {
 					return
 				}
 			}
-			go t.bridgeTCP(conn, localConn.(*net.TCPConn))
+			go t.bridgeTCP(mux, localConn.(*net.TCPConn))
 		}
 	}()
 	return nil
 }
 
-// bridgeTCP opens a new QUIC stream and bridges the local TCP connection
+// bridgeTCP opens a new mux stream and bridges the local TCP connection
 // to the remote peer.
-func (t *Tunnel) bridgeTCP(conn *quic.Conn, local *net.TCPConn) {
-	st, err := conn.OpenStream()
+func (t *Tunnel) bridgeTCP(mux StreamOpener, local *net.TCPConn) {
+	st, err := mux.OpenStream()
 	if err != nil {
 		log.Printf("[tunnel] %s open stream: %v", t.StringID(), err)
 		local.Close()
@@ -83,7 +81,7 @@ func (t *Tunnel) bridgeTCP(conn *quic.Conn, local *net.TCPConn) {
 }
 
 // handleTCPStream handles an incoming TCP data stream (acceptor side).
-func handleTCPStream(t *Tunnel, st *quic.Stream) {
+func handleTCPStream(t *Tunnel, st net.Conn) {
 	defer st.Close()
 
 	target := net.JoinHostPort(t.Params.TargetHost, fmt.Sprint(t.Params.TargetPort))

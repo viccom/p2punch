@@ -10,9 +10,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/quic-go/quic-go"
 )
+
+// StreamOpener 开一条新的多路复用 stream（initiator 侧 bridgeTCP / StartUDPListener 用）。
+// session.StreamMux 满足该接口；tunnel 包不 import session 以避免循环依赖。
+type StreamOpener interface {
+	OpenStream() (net.Conn, error)
+}
 
 // ---- Types ----
 
@@ -85,7 +89,7 @@ func (t *Tunnel) stop() {
 
 // Manager owns all tunnels over a single P2P connection.
 type Manager struct {
-	conn    *quic.Conn
+	mux     StreamOpener
 	mu      sync.Mutex
 	tunnels map[uint32]*Tunnel
 	nextID  uint32
@@ -95,11 +99,11 @@ type Manager struct {
 
 // NewManager creates a tunnel manager.
 //
-//	sendLine must be a thread-safe function that writes a line to the
-//	control stream (the caller manages the write mutex).
-func NewManager(conn *quic.Conn, sendLine func(string)) *Manager {
+//	mux provides OpenStream for tunnel data streams; sendLine must be a
+//	thread-safe function that writes a line to the control stream.
+func NewManager(mux StreamOpener, sendLine func(string)) *Manager {
 	return &Manager{
-		conn:     conn,
+		mux:      mux,
 		tunnels:  make(map[uint32]*Tunnel),
 		sendLine: sendLine,
 	}
@@ -322,7 +326,7 @@ func ParseTunnelOpen(rest string) ([]string, error) {
 
 // HandleDataStream dispatches an incoming data stream by its magic number.
 // magic is the 4-byte header already read from st.
-func (m *Manager) HandleDataStream(magic uint32, st *quic.Stream) {
+func (m *Manager) HandleDataStream(magic uint32, st net.Conn) {
 	header := make([]byte, 4)
 	if _, err := io.ReadFull(st, header); err != nil {
 		log.Printf("[tunnel] data stream header: %v", err)

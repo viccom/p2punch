@@ -7,8 +7,6 @@ import (
 	"net"
 	"sync"
 	"time"
-
-	"github.com/quic-go/quic-go"
 )
 
 // clientTTL is how long we remember a client's address for response routing.
@@ -21,10 +19,10 @@ type clientAddr struct {
 
 // StartUDPListener starts a UDP listener for the tunnel (initiator side).
 //
-// Opens a single QUIC stream for all UDP traffic. Each packet is framed
+// Opens a single mux stream for all UDP traffic. Each packet is framed
 // with a session ID derived from the client's address so responses can
 // be routed back.
-func StartUDPListener(t *Tunnel, conn *quic.Conn) error {
+func StartUDPListener(t *Tunnel, mux StreamOpener) error {
 	addr := fmt.Sprintf(":%d", t.Params.LocalPort)
 	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
@@ -37,8 +35,8 @@ func StartUDPListener(t *Tunnel, conn *quic.Conn) error {
 	t.closer = ln
 	log.Printf("[tunnel] %s listening on UDP :%d", t.StringID(), t.Params.LocalPort)
 
-	// Open a QUIC stream for all tunnel traffic
-	st, err := conn.OpenStream()
+	// Open a mux stream for all tunnel traffic
+	st, err := mux.OpenStream()
 	if err != nil {
 		ln.Close()
 		return fmt.Errorf("open udp stream: %w", err)
@@ -173,9 +171,9 @@ func StartUDPListener(t *Tunnel, conn *quic.Conn) error {
 // tunnel) don't have their responses routed to whichever client happened
 // to send last — the original bug when a single sock + lastKey was shared.
 //
-// The write to the QUIC stream is serialised through stMu because QUIC
+// The write to the mux stream is serialised through stMu because mux
 // streams are not safe for concurrent Write.
-func handleUDPStream(t *Tunnel, st *quic.Stream, _ bool) {
+func handleUDPStream(t *Tunnel, st net.Conn, _ bool) {
 	defer st.Close()
 
 	target := net.JoinHostPort(t.Params.TargetHost, fmt.Sprint(t.Params.TargetPort))

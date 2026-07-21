@@ -5,20 +5,16 @@ import (
 	"errors"
 	"sync"
 
-	"p2punch/internal/crypto"
 	"p2punch/internal/tunnel"
 )
 
 // Session is the unified application-layer API over an established P2P
-// connection. Three transports implement this interface:
-//
-//   - QUIC: full capability (text, file, speedtest, tcp+udp tunnels)
-//   - TCP:  full capability except udp tunnels
-//   - UDP:  text messaging only; other ops return ErrUnsupported
+// connection. 所有传输（udp-v4/udp-v6/tcp-v4/tcp-v6/lan）经 secure 协商 + yamux
+// 多路复用后由 secureSession 统一实现，全部能力可用（文本/文件/测速/TCP+UDP 隧道）。
 //
 // Calling any method after Close returns ErrSessionClosed.
 type Session interface {
-	// Transport returns the underlying transport name: "quic" | "tcp" | "udp".
+	// Transport returns the underlying transport name: "secure".
 	Transport() string
 
 	// ---- Messaging ----
@@ -26,18 +22,14 @@ type Session interface {
 	OnMessage(cb func(text string))
 
 	// ---- File transfer ----
-	// UDP transport returns ErrUnsupported.
 	SendFile(path string) (FileTransferResult, error)
 	OnFileReceived(cb func(r FileTransferResult))
 
 	// ---- Speedtest ----
-	// UDP transport returns ErrUnsupported.
 	RunSpeedtest(sizeMB int) (SpeedtestResult, error)
 	OnSpeedtestReceived(cb func(r SpeedtestResult))
 
 	// ---- Tunnels ----
-	// UDP transport returns ErrUnsupported for all tunnel ops.
-	// TCP transport returns ErrUnsupported when Params.Protocol == "udp".
 	// CreateTunnel starts the local listener internally once the peer
 	// acknowledges; the returned TunnelInfo.ID is the handle for CloseTunnel.
 	CreateTunnel(p tunnel.Params) (TunnelInfo, error)
@@ -47,14 +39,13 @@ type Session interface {
 	// ---- Lifecycle ----
 	// Run blocks until ctx is cancelled, Close is called, or the underlying
 	// connection breaks. Implementations spawn internal goroutines (reader,
-	// heartbeat ticker, stream/frame accept) and join them before returning.
+	// heartbeat ticker, stream accept) and join them before returning.
 	Run(ctx context.Context) error
 	// Close is idempotent. It signals Run to return and closes the underlying
 	// connection. Close does NOT block waiting for internal goroutines to
 	// exit — callers that need to wait should select on Done() after Close.
 	Close() error
-	// Done returns a channel that is closed when the session fully terminates
-	// (after Run returns and all internal goroutines have joined).
+	// Done returns a channel closed when the session fully terminates.
 	// Callers MUST call Run before waiting on Done.
 	Done() <-chan struct{}
 }
@@ -66,7 +57,6 @@ var (
 )
 
 // TunnelInfo is the transport-agnostic summary of an active tunnel.
-// It is a value type (no locks) safe to copy across goroutines.
 type TunnelInfo struct {
 	ID         uint32
 	Label      string
@@ -84,13 +74,11 @@ type TunnelInfo struct {
 type Option func(*sessionOpts)
 
 type sessionOpts struct {
-	cb  callbacks
-	key *[crypto.KeyLen]byte // nil = no encryption
+	cb callbacks
 }
 
 // callbacks holds optional RX-side hooks. Implementations invoke them
-// synchronously from the reader goroutine; callers must keep them fast
-// (no blocking on session locks, no re-entry into Session methods).
+// synchronously from the reader goroutine; callers must keep them fast.
 type callbacks struct {
 	mu              sync.RWMutex
 	onMessage       func(string)
@@ -141,32 +129,15 @@ func WithOnSpeedtestReceived(cb func(SpeedtestResult)) Option {
 	return func(o *sessionOpts) { o.cb.onSpeedtestRecv = cb }
 }
 
-// WithEncryptionKey sets the AES-256-GCM key for P2P data channel encryption.
-// Pass nil to disable (the default).
-func WithEncryptionKey(key *[crypto.KeyLen]byte) Option {
-	return func(o *sessionOpts) { o.key = key }
-}
-
 // NewSession creates a Session for the given Outcome.
 //
-// The ctx is used for any blocking setup the implementation must do
-// synchronously before returning (e.g. QUIC opens its main control
-// stream here). Once NewSession returns, the Session is fully usable
-// — SendText / CreateTunnel etc. can be called immediately, in
-// advance of Run.
-//
-// Returns ErrUnsupported if Outcome.Transport is not one of
-// "quic" / "tcp" / "udp".
+// 统一 secure 后端：Outcome.Mux 是 engine mode 经 secureUpgrade（secure 协商 +
+// yamux）产出的 StreamMux。NewSession 同步 open/accept 主控 stream 后返回，session
+// 立即可用（SendText / CreateTunnel 可在 Run 前调用）。
 func NewSession(ctx context.Context, out *Outcome, opts ...Option) (Session, error) {
 	o := &sessionOpts{}
 	for _, opt := range opts {
 		opt(o)
 	}
-	switch out.Transport {
-	case "quic":
-		return newQUICSession(ctx, out, o)
-	case "tcp":
-		return newTCPSession(out, o)
-	}
-	return nil, ErrUnsupported
+	return newSecureSession(ctx, out, o)
 }

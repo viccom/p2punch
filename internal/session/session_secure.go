@@ -15,35 +15,27 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"p2punch/internal/heartbeat"
 	"p2punch/internal/tunnel"
 )
 
-// quicSession implements Session over a QUIC connection.
+// secureSession implements Session over a yamux-multiplexed secure connection
+// (replaces quicSession). 所有传输（UDP-DTLS+KCP / TCP-TLS）在 secure 协商后都产出
+// 一个 net.Conn，由 engine 层套 yamux 得到 StreamMux，本结构消费它。
 //
 // Layout: a main bidirectional stream carries text control messages
-// (HB / MSG / TUNNEL:) and heartbeats. Separate streams carry file
-// transfer, speedtest, and tunnel data — dispatched by a 4-byte magic.
-//
-// Ownership note: outcome.UDPConn is the underlying socket that
-// quic.Transport wrapped. quic-go's CloseWithError does NOT close this
-// socket — the session holds a reference and closes it explicitly in
-// Close() to avoid fd leaks across reconnects. See dep.go:71.
-type quicSession struct {
-	conn     *quic.Conn
-	udpConn  *net.UDPConn // underlying socket (may be nil if QUIC didn't wrap one); closed in Close
-	isServer bool
+// (HB / MSG / TUNNEL:) and heartbeats. Separate streams carry file transfer,
+// speedtest, and tunnel data — dispatched by a 4-byte magic.
+type secureSession struct {
+	mux      StreamMux
+	isServer bool // mainStream 配对：isServer=Accept，client=Open
 	cb       *callbacks
 
-	// Set by Run before reader/sender goroutines start.
-	mainStream *quic.Stream
+	mainStream net.Conn
 	writeMu    sync.Mutex
 	tm         *tunnel.Manager
 	ht         *heartbeat.Tracker
 
-	// Lifecycle.
 	ctx       context.Context
 	cancel    context.CancelFunc
 	closed    atomic.Bool
@@ -51,46 +43,37 @@ type quicSession struct {
 	closeOnce sync.Once
 }
 
-func newQUICSession(ctx context.Context, out *Outcome, opts *sessionOpts) (Session, error) {
-	if out.QuicConn == nil {
-		return nil, errors.New("quic session: outcome.QuicConn is nil")
+func newSecureSession(ctx context.Context, out *Outcome, opts *sessionOpts) (Session, error) {
+	if out.Mux == nil {
+		return nil, errors.New("secure session: outcome.Mux is nil")
 	}
-	s := &quicSession{
-		conn:     out.QuicConn,
-		udpConn:  out.UDPConn,
-		isServer: out.IsServer,
+	s := &secureSession{
+		mux:      out.Mux,
+		isServer: !out.IsClient,
 		cb:       &opts.cb,
 		ht:       heartbeat.NewTracker(),
 		done:     make(chan struct{}),
 	}
-	// Derive s.ctx now so CreateTunnel / SendText etc. can use it
-	// before Run is called. Run will replace this with a ctx derived
-	// from its own argument (see Run).
+	// Derive s.ctx now so CreateTunnel / SendText etc. can use it before Run.
+	// Run will replace this with a ctx derived from its own argument.
 	s.ctx, s.cancel = context.WithCancel(ctx)
 
-	// Open the main control stream synchronously so that NewSession
-	// returns a fully-usable session — SendText / CreateTunnel can be
-	// called immediately, without a Run-before-ready race. After this
-	// point s.mainStream is immutable, so reads from other goroutines
-	// need no synchronisation (NewSession returning happens-before any
-	// caller method invocation).
+	// Open the main control stream synchronously so NewSession returns a
+	// fully-usable session. isClient Open / isServer Accept — 两端配对。
 	var err error
 	if s.isServer {
-		s.mainStream, err = s.conn.AcceptStream(s.ctx)
+		s.mainStream, err = s.mux.AcceptStream(s.ctx)
 	} else {
-		s.mainStream, err = s.conn.OpenStreamSync(s.ctx)
+		s.mainStream, err = s.mux.OpenStream()
 	}
 	if err != nil {
 		s.cancel()
-		s.conn.CloseWithError(0, "")
-		if s.udpConn != nil {
-			s.udpConn.Close()
-		}
-		return nil, fmt.Errorf("quic main stream: %w", err)
+		s.mux.Close()
+		return nil, fmt.Errorf("secure main stream: %w", err)
 	}
 	s.mainStream.SetReadDeadline(time.Now().Add(ReadTimeout))
 
-	s.tm = tunnel.NewManager(s.conn, func(msg string) {
+	s.tm = tunnel.NewManager(s.mux, func(msg string) {
 		s.writeMu.Lock()
 		fmt.Fprintf(s.mainStream, "%s\n", msg)
 		s.writeMu.Unlock()
@@ -99,15 +82,12 @@ func newQUICSession(ctx context.Context, out *Outcome, opts *sessionOpts) (Sessi
 	return s, nil
 }
 
-func (s *quicSession) Transport() string { return "quic" }
+func (s *secureSession) Transport() string { return "secure" }
 
 // ---- Text messaging ----
 
-func (s *quicSession) SendText(text string) error {
-	if s.closed.Load() {
-		return ErrSessionClosed
-	}
-	if s.mainStream == nil {
+func (s *secureSession) SendText(text string) error {
+	if s.closed.Load() || s.mainStream == nil {
 		return ErrSessionClosed
 	}
 	s.writeMu.Lock()
@@ -119,7 +99,7 @@ func (s *quicSession) SendText(text string) error {
 	return nil
 }
 
-func (s *quicSession) OnMessage(cb func(string)) {
+func (s *secureSession) OnMessage(cb func(string)) {
 	s.cb.mu.Lock()
 	s.cb.onMessage = cb
 	s.cb.mu.Unlock()
@@ -127,14 +107,14 @@ func (s *quicSession) OnMessage(cb func(string)) {
 
 // ---- File transfer ----
 
-func (s *quicSession) SendFile(path string) (FileTransferResult, error) {
+func (s *secureSession) SendFile(path string) (FileTransferResult, error) {
 	if s.closed.Load() {
 		return FileTransferResult{}, ErrSessionClosed
 	}
-	return SendFileQUICResult(s.conn, path)
+	return SendFile(s.mux, path)
 }
 
-func (s *quicSession) OnFileReceived(cb func(FileTransferResult)) {
+func (s *secureSession) OnFileReceived(cb func(FileTransferResult)) {
 	s.cb.mu.Lock()
 	s.cb.onFileReceived = cb
 	s.cb.mu.Unlock()
@@ -142,7 +122,7 @@ func (s *quicSession) OnFileReceived(cb func(FileTransferResult)) {
 
 // ---- Speedtest ----
 
-func (s *quicSession) RunSpeedtest(sizeMB int) (SpeedtestResult, error) {
+func (s *secureSession) RunSpeedtest(sizeMB int) (SpeedtestResult, error) {
 	if s.closed.Load() {
 		return SpeedtestResult{}, ErrSessionClosed
 	}
@@ -152,10 +132,10 @@ func (s *quicSession) RunSpeedtest(sizeMB int) (SpeedtestResult, error) {
 	if sizeMB > 1000 {
 		sizeMB = 1000
 	}
-	return RunSpeedtestQUICResult(s.conn, sizeMB), nil
+	return RunSpeedtest(s.mux, sizeMB), nil
 }
 
-func (s *quicSession) OnSpeedtestReceived(cb func(SpeedtestResult)) {
+func (s *secureSession) OnSpeedtestReceived(cb func(SpeedtestResult)) {
 	s.cb.mu.Lock()
 	s.cb.onSpeedtestRecv = cb
 	s.cb.mu.Unlock()
@@ -163,11 +143,8 @@ func (s *quicSession) OnSpeedtestReceived(cb func(SpeedtestResult)) {
 
 // ---- Tunnels ----
 
-func (s *quicSession) CreateTunnel(p tunnel.Params) (TunnelInfo, error) {
-	if s.closed.Load() {
-		return TunnelInfo{}, ErrSessionClosed
-	}
-	if s.tm == nil {
+func (s *secureSession) CreateTunnel(p tunnel.Params) (TunnelInfo, error) {
+	if s.closed.Load() || s.tm == nil {
 		return TunnelInfo{}, ErrSessionClosed
 	}
 	t, err := s.tm.Create(p)
@@ -175,10 +152,8 @@ func (s *quicSession) CreateTunnel(p tunnel.Params) (TunnelInfo, error) {
 		return TunnelInfo{}, fmt.Errorf("tunnel create: %w", err)
 	}
 
-	// Wait synchronously for the peer's TUNNEL:OK so that the returned
-	// TunnelInfo refers to a usable tunnel. Without this the HTTP 201
-	// response would advertise a tunnel whose listener hasn't started
-	// yet, and the user's first connection attempt would fail.
+	// Wait synchronously for peer's TUNNEL:OK so the returned TunnelInfo refers
+	// to a usable tunnel.
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if t.Status() == tunnel.StatusActive {
@@ -198,12 +173,12 @@ func (s *quicSession) CreateTunnel(p tunnel.Params) (TunnelInfo, error) {
 
 	switch p.Protocol {
 	case "tcp":
-		if err := tunnel.StartTCPListener(t, s.conn); err != nil {
+		if err := tunnel.StartTCPListener(t, s.mux); err != nil {
 			s.tm.Close(t.ID)
 			return TunnelInfo{}, fmt.Errorf("start tcp listener: %w", err)
 		}
 	case "udp":
-		go tunnel.StartUDPListener(t, s.conn)
+		go tunnel.StartUDPListener(t, s.mux)
 	default:
 		s.tm.Close(t.ID)
 		return TunnelInfo{}, fmt.Errorf("unsupported protocol %q", p.Protocol)
@@ -211,11 +186,8 @@ func (s *quicSession) CreateTunnel(p tunnel.Params) (TunnelInfo, error) {
 	return tunnelInfoFromTunnel(t), nil
 }
 
-func (s *quicSession) CloseTunnel(id uint32) error {
-	if s.closed.Load() {
-		return ErrSessionClosed
-	}
-	if s.tm == nil {
+func (s *secureSession) CloseTunnel(id uint32) error {
+	if s.closed.Load() || s.tm == nil {
 		return ErrSessionClosed
 	}
 	if err := s.tm.Close(id); err != nil {
@@ -224,7 +196,7 @@ func (s *quicSession) CloseTunnel(id uint32) error {
 	return nil
 }
 
-func (s *quicSession) ListTunnels() []TunnelInfo {
+func (s *secureSession) ListTunnels() []TunnelInfo {
 	if s.tm == nil {
 		return nil
 	}
@@ -237,13 +209,8 @@ func (s *quicSession) ListTunnels() []TunnelInfo {
 
 // ---- Lifecycle ----
 
-func (s *quicSession) Run(ctx context.Context) error {
-	// Replace the ctx created in NewSession with one derived from Run's
-	// argument. Cancel the old one first to release its resources; the
-	// mainStream opened against the old ctx remains valid (QUIC streams
-	// are bound to the conn, not the ctx).
-	// 不在开头 cancel 占位 ctx（与并发 CreateTunnel 的 s.ctx.Done() 竞态，重连重建首条
-	// 隧道会误判 ErrSessionClosed）。占位 ctx 留到 Run 结束再 cancel 释放。
+func (s *secureSession) Run(ctx context.Context) error {
+	// 不在开头 cancel 占位 ctx（与并发 CreateTunnel 的 s.ctx.Done() 竞态）。
 	oldCancel := s.cancel
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	defer oldCancel()
@@ -252,9 +219,7 @@ func (s *quicSession) Run(ctx context.Context) error {
 	defer s.tm.Shutdown()
 
 	var wg sync.WaitGroup
-	// streamWG tracks detached per-stream goroutines (HandleFileRX,
-	// HandleSpeedtestRX). We wait on it AFTER wg so that in-flight
-	// transfers observe the closed conn and exit before Run returns.
+	// streamWG 跟踪 detached per-stream goroutine（HandleFileRX/HandleSpeedtestRX）。
 	var streamWG sync.WaitGroup
 
 	// Reader: heartbeat, MSG, TUNNEL: control on main stream.
@@ -286,7 +251,7 @@ func (s *quicSession) Run(ctx context.Context) error {
 			}
 		}
 		if e := scanner.Err(); e != nil {
-			log.Printf("[session quic] read: %v", e)
+			log.Printf("[session secure] read: %v", e)
 		}
 	}()
 
@@ -318,14 +283,14 @@ func (s *quicSession) Run(ctx context.Context) error {
 		defer wg.Done()
 		defer s.cancel()
 		for {
-			st, e := s.conn.AcceptStream(s.ctx)
+			st, e := s.mux.AcceptStream(s.ctx)
 			if e != nil {
-				log.Printf("[session quic] accept stream: %v", e)
+				log.Printf("[session secure] accept stream: %v", e)
 				return
 			}
 			header := make([]byte, 4)
 			if _, e := io.ReadFull(st, header); e != nil {
-				log.Printf("[session quic] stream header: %v", e)
+				log.Printf("[session secure] stream header: %v", e)
 				st.Close()
 				continue
 			}
@@ -333,7 +298,7 @@ func (s *quicSession) Run(ctx context.Context) error {
 			switch magic {
 			case FileMagic:
 				streamWG.Add(1)
-				go func(st *quic.Stream) {
+				go func(st net.Conn) {
 					defer streamWG.Done()
 					HandleFileRX(st, func(name, savePath string, size int64, elapsed time.Duration) {
 						s.cb.fireFile(FileTransferResult{FileName: name, Path: savePath, Size: size, Elapsed: elapsed})
@@ -343,7 +308,7 @@ func (s *quicSession) Run(ctx context.Context) error {
 				s.tm.HandleDataStream(magic, st)
 			default:
 				streamWG.Add(1)
-				go func(st *quic.Stream, init []byte) {
+				go func(st net.Conn, init []byte) {
 					defer streamWG.Done()
 					HandleSpeedtestRX(st, init, func(r SpeedtestResult) {
 						s.cb.fireSpeedtest(r)
@@ -361,7 +326,7 @@ func (s *quicSession) Run(ctx context.Context) error {
 	return nil
 }
 
-func (s *quicSession) Close() error {
+func (s *secureSession) Close() error {
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
 		if s.cancel != nil {
@@ -370,26 +335,17 @@ func (s *quicSession) Close() error {
 		if s.mainStream != nil {
 			s.mainStream.Close()
 		}
-		// Close QUIC conn so AcceptStream returns immediately.
-		// Closing may race with reader detecting ctx cancellation;
-		// quic-go tolerates concurrent CloseWithError.
-		s.conn.CloseWithError(0, "")
-		// quic-go's CloseWithError does NOT close the underlying UDP socket
-		// that quic.Transport wrapped — we own it (see dep.go:71) and must
-		// close it explicitly to avoid fd leaks on reconnect.
-		if s.udpConn != nil {
-			s.udpConn.Close()
-		}
+		// mux.Close 关闭 yamux session + 底层 NegotiatedConn（级联关 secure 层 + 打洞 socket）。
+		s.mux.Close()
 	})
 	return nil
 }
 
-func (s *quicSession) Done() <-chan struct{} { return s.done }
+func (s *secureSession) Done() <-chan struct{} { return s.done }
 
-// tunnelInfoFromTunnel copies the public fields of a *tunnel.Tunnel into
-// a lock-free TunnelInfo. Stats are read with atomic.LoadUint64 because
-// they are written via atomic.AddUint64 in tunnel.addIn/addOut — a plain
-// read is a race per the Go memory model.
+// tunnelInfoFromTunnel copies the public fields of a *tunnel.Tunnel into a
+// lock-free TunnelInfo. Stats read with atomic.LoadUint64 (written via
+// atomic.AddUint64 in tunnel.addIn/addOut).
 func tunnelInfoFromTunnel(t *tunnel.Tunnel) TunnelInfo {
 	return TunnelInfo{
 		ID: t.ID, Label: t.StringID(), Protocol: t.Params.Protocol,

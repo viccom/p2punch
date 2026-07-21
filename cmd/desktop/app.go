@@ -24,7 +24,7 @@ type App struct {
 
 	mu        sync.Mutex
 	status    string // disconnected | connecting | connected
-	transport string // tcp | quic | udp | ""
+	transport string // secure | ""（统一 secure 后端）
 	mode      string // 当前尝试/已建立的 mode
 	local     string
 	remote    string

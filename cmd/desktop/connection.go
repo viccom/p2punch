@@ -23,6 +23,7 @@ func (a *App) runConnection(opts ConnectOpts, modeList []string, loopID uint64) 
 		MQTTBrokers: parseCommaList(opts.MQTTBrokers),
 		ListenPort:  opts.ListenPort,
 		Verbose:     true,
+		OnModeLog:   func(s string) { a.emit(evtModeLog, s) },
 	}
 
 	for {
@@ -79,14 +80,13 @@ func (a *App) tryConnect(deps engine.Deps, modeList []string, loopID uint64) boo
 		a.emit(evtModeLog, "trying "+modeName)
 
 		modeFn := engine.Registry[modeName]
-		outcome, key, err := modeFn(ctx, deps)
+		outcome, _, err := modeFn(ctx, deps)
 		if err != nil {
 			a.emit(evtModeLog, modeName+" failed: "+err.Error())
 			continue
 		}
 
 		sess, err := session.NewSession(ctx, outcome,
-			session.WithEncryptionKey(key),
 			session.WithOnMessage(func(text string) {
 				a.emit(evtMessageIn, text)
 			}),
@@ -106,12 +106,12 @@ func (a *App) tryConnect(deps engine.Deps, modeList []string, loopID uint64) boo
 		a.mu.Lock()
 		a.sess = sess
 		a.status = "connected"
-		a.transport = outcome.Transport
+		a.transport = sess.Transport()
 		a.local = addrStr(outcome.Local)
 		a.remote = addrStr(outcome.Remote)
 		a.mu.Unlock()
 		a.emitStatus()
-		a.emit(evtModeLog, "connected via "+outcome.Transport+" ("+a.remote+")")
+		a.emit(evtModeLog, "connected via "+sess.Transport()+" ("+a.remote+")")
 
 		// 先启动 session.Run（内部 reader/ticker），再重建隧道：CreateTunnel 的
 		// OPEN→OK 握手依赖 reader 处理 OK 并建本地 listener。
@@ -173,20 +173,14 @@ func (a *App) tryConnect(deps engine.Deps, modeList []string, loopID uint64) boo
 	return true
 }
 
-// closeOutcome releases a failed Outcome's conns.
+// closeOutcome releases a failed Outcome's underlying conn。
+// Mux.Close 级联关闭 yamux session + NegotiatedConn + 打洞 socket（secure.NegotiatedConn
+// 的 Close 关闭所有 ConnLayers）。
 func closeOutcome(o *session.Outcome) {
-	if o == nil {
+	if o == nil || o.Mux == nil {
 		return
 	}
-	if o.UDPConn != nil {
-		o.UDPConn.Close()
-	}
-	if o.TCPConn != nil {
-		o.TCPConn.Close()
-	}
-	if o.QuicConn != nil {
-		o.QuicConn.CloseWithError(0, "")
-	}
+	o.Mux.Close()
 }
 
 func parseCommaList(s string) []string {

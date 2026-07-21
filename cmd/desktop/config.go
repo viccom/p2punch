@@ -9,7 +9,7 @@ import (
 // ConnectOpts 是前端调 Connect 时的参数（对应 engine.Deps）。
 type ConnectOpts struct {
 	Room        string `json:"room"`
-	Modes       string `json:"modes"`       // 逗号分隔，空 = 默认链 lan,v6,v4-udp,v4-tcp
+	Modes       string `json:"modes"`       // 逗号分隔，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4,tcp-v4
 	STUN        string `json:"stun"`        // 逗号分隔，空 = easyp2p 默认 STUN 列表
 	MQTTBrokers string `json:"mqttBrokers"` // 逗号分隔，空 = easyp2p 默认 MQTT broker 列表
 	ListenPort  int    `json:"listenPort"`
@@ -68,7 +68,7 @@ type TunnelConfigView struct {
 // Status 是前端轮询/事件拿到的连接状态快照。
 type Status struct {
 	State     string `json:"state"`     // disconnected | connecting | connected
-	Transport string `json:"transport"` // tcp | quic | udp | ""
+	Transport string `json:"transport"` // secure | ""（统一 secure 后端：DTLS+KCP/TLS + yamux）
 	Mode      string `json:"mode"`      // 当前尝试/已建立的 mode
 	Local     string `json:"local"`
 	Remote    string `json:"remote"`
