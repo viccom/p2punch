@@ -78,7 +78,7 @@ func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 		return nil, nil, errors.New("v6-tcp: no valid peer IPv6 address")
 	}
 
-	tcpConn, _, err := tcpProbeV6Bidirectional(ln, peerAddrs, 15*time.Second)
+	tcpConn, _, err := tcpProbeV6Bidirectional(ctx, ln, peerAddrs, 15*time.Second)
 	if err != nil {
 		return nil, nil, fmt.Errorf("v6-tcp connect: %w", err)
 	}
@@ -100,7 +100,7 @@ func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 
 // tcpProbeV6Bidirectional runs accept (peer→me) and dial (me→peer) concurrently;
 // first successful connection wins. Robust against asymmetric IPv6 routing.
-func tcpProbeV6Bidirectional(ln net.Listener, peerAddrs []*net.TCPAddr, timeout time.Duration) (*net.TCPConn, string, error) {
+func tcpProbeV6Bidirectional(ctx context.Context, ln net.Listener, peerAddrs []*net.TCPAddr, timeout time.Duration) (*net.TCPConn, string, error) {
 	type res struct {
 		conn *net.TCPConn
 		via  string
@@ -108,7 +108,7 @@ func tcpProbeV6Bidirectional(ln net.Listener, peerAddrs []*net.TCPAddr, timeout 
 	ch := make(chan res, 2)
 
 	go func() {
-		c, err := tcpAcceptV6(ln, timeout)
+		c, err := tcpAcceptV6(ctx, ln, timeout)
 		if err != nil {
 			ch <- res{nil, "accept: " + err.Error()}
 			return
@@ -116,7 +116,7 @@ func tcpProbeV6Bidirectional(ln net.Listener, peerAddrs []*net.TCPAddr, timeout 
 		ch <- res{c, "accept (peer→me)"}
 	}()
 	go func() {
-		c, err := tcpDialRaceV6(peerAddrs, timeout)
+		c, err := tcpDialRaceV6(ctx, peerAddrs, timeout)
 		if err != nil {
 			ch <- res{nil, "dial: " + err.Error()}
 			return
@@ -147,7 +147,7 @@ func tcpProbeV6Bidirectional(ln net.Listener, peerAddrs []*net.TCPAddr, timeout 
 }
 
 // tcpAcceptV6 accepts one incoming TCP6 connection within timeout.
-func tcpAcceptV6(ln net.Listener, timeout time.Duration) (*net.TCPConn, error) {
+func tcpAcceptV6(ctx context.Context, ln net.Listener, timeout time.Duration) (*net.TCPConn, error) {
 	done := make(chan net.Conn, 1)
 	go func() {
 		c, _ := ln.Accept()
@@ -160,6 +160,9 @@ func tcpAcceptV6(ln net.Listener, timeout time.Duration) (*net.TCPConn, error) {
 			return nil, errors.New("accept failed")
 		}
 		return c.(*net.TCPConn), nil
+	case <-ctx.Done():
+		ln.Close()
+		return nil, ctx.Err()
 	case <-time.After(timeout):
 		ln.Close()
 		return nil, errors.New("accept timeout (peer did not dial)")
@@ -168,7 +171,7 @@ func tcpAcceptV6(ln net.Listener, timeout time.Duration) (*net.TCPConn, error) {
 
 // tcpDialRaceV6 concurrently dials each peer TCP6 address, returns the first
 // successful connection (closing losers). Handles multi-GUA peers.
-func tcpDialRaceV6(peerAddrs []*net.TCPAddr, timeout time.Duration) (*net.TCPConn, error) {
+func tcpDialRaceV6(ctx context.Context, peerAddrs []*net.TCPAddr, timeout time.Duration) (*net.TCPConn, error) {
 	if len(peerAddrs) == 0 {
 		return nil, errors.New("no peer addrs")
 	}
@@ -180,7 +183,7 @@ func tcpDialRaceV6(peerAddrs []*net.TCPAddr, timeout time.Duration) (*net.TCPCon
 	dialer := &net.Dialer{Timeout: timeout}
 	for _, peer := range peerAddrs {
 		go func(p *net.TCPAddr) {
-			c, e := dialer.Dial("tcp6", p.String())
+			c, e := dialer.DialContext(ctx, "tcp6", p.String())
 			if e == nil {
 				ch <- res{c.(*net.TCPConn), nil}
 			} else {

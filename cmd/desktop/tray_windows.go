@@ -134,6 +134,9 @@ func IsQuitting() bool {
 	return trayMgr.quitting
 }
 
+// hasTray 报告平台是否有托盘集成。Windows 有（关窗→隐藏保活），其他平台无（关窗→真退出）。
+func hasTray() bool { return true }
+
 // defaultTrayIcon 是 16x16 最小有效 ICO（嵌入图标缺失时的 fallback）。
 func defaultTrayIcon() []byte {
 	return []byte{

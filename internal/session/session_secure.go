@@ -215,11 +215,11 @@ func (s *secureSession) ListTunnels() []TunnelInfo {
 
 // ---- Lifecycle ----
 
-func (s *secureSession) Run(ctx context.Context) error {
-	// 不在开头 cancel 占位 ctx（与并发 CreateTunnel 的 s.ctx.Done() 竞态）。
-	oldCancel := s.cancel
-	s.ctx, s.cancel = context.WithCancel(ctx)
-	defer oldCancel()
+func (s *secureSession) Run(_ context.Context) error {
+	// H1：不替换 s.ctx——newSecureSession 已用传入 ctx 派生 s.ctx（stable）。
+	// Run 内部用 s.ctx（reader/ticker/accept）；Close 调 s.cancel 取消 s.ctx 退出。
+	// 原代码 Run 替换 s.ctx 会与 CreateTunnel/Close 并发读 s.ctx 形成数据竞争。
+	// NewSession 与 Run 由 desktop 用同一 ctx 调用（connection.go），s.ctx 与本 ctx 同源。
 	defer close(s.done)
 	defer s.Close()
 	defer s.tm.Shutdown()

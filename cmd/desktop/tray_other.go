@@ -8,3 +8,4 @@ func showWindow()        {}
 func HideToTray()        {}
 func IsHidden() bool     { return false }
 func IsQuitting() bool   { return false }
+func hasTray() bool      { return false } // aH11：非 Windows 无托盘

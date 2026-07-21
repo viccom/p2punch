@@ -41,6 +41,9 @@ func main() {
 		OnStartup:  app.startup,
 		OnShutdown: app.shutdown,
 		OnBeforeClose: func(ctx context.Context) bool {
+			if !hasTray() {
+				return false // aH11：无托盘平台（非 Windows）允许正常关闭，不拦截
+			}
 			if IsQuitting() {
 				return false // 托盘「退出」→ 真退出
 			}

@@ -81,10 +81,13 @@ func ModeV6UDP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 		return nil, nil, fmt.Errorf("udp-v6 resolve peer: %w", err)
 	}
 
-	connected, err := net.DialUDP("udp6", localAddr, peerMinAddr)
+	// H6：DialContext 响应 ctx 取消（原 net.DialUDP 无 ctx，Disconnect 时要等 secureUpgrade 超时才退）
+	dialer := &net.Dialer{LocalAddr: localAddr}
+	c, err := dialer.DialContext(ctx, "udp6", peerMinAddr.String())
 	if err != nil {
 		return nil, nil, fmt.Errorf("udp-v6 dial: %w", err)
 	}
+	connected := c.(*net.UDPConn)
 	transport.TuneUDPBuffers(connected)
 
 	isClient := strings.Join(sortedCopy(localAddrs), ",") < strings.Join(sortedCopy(remote.Addrs), ",")
