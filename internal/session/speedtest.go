@@ -5,14 +5,10 @@ import (
 	"io"
 	"log"
 	"net"
-	"sync/atomic"
 	"time"
 
 	"p2punch/internal/netutil"
 )
-
-// SpeedtestActive is set true during speedtest to suppress heartbeat send logging.
-var SpeedtestActive atomic.Bool
 
 // SpeedtestResult holds the outcome of a speedtest run.
 type SpeedtestResult struct {
@@ -24,9 +20,6 @@ type SpeedtestResult struct {
 // RunSpeedtest runs a speedtest over a new mux stream and returns the result.
 // Blocks until complete.
 func RunSpeedtest(mux StreamMux, totalMB int) SpeedtestResult {
-	SpeedtestActive.Store(true)
-	defer SpeedtestActive.Store(false)
-
 	const chunkSize = 524288 // 512 KB
 	totalBytes := totalMB * 1024 * 1024
 

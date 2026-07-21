@@ -33,7 +33,12 @@ func ModeV6UDP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 	if err != nil {
 		return nil, nil, fmt.Errorf("udp-v6 udp6 listen: %w", err)
 	}
-	port := tmp.LocalAddr().(*net.UDPAddr).Port
+	udpAddr, ok := tmp.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		tmp.Close()
+		return nil, nil, errors.New("udp-v6: listener addr not UDP6")
+	}
+	port := udpAddr.Port
 	localAddrs := make([]string, 0, len(guas))
 	for _, gua := range guas {
 		localAddrs = append(localAddrs, net.JoinHostPort(gua, fmt.Sprint(port)))

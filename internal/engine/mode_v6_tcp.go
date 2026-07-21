@@ -31,7 +31,12 @@ func ModeV6TCP(ctx context.Context, deps Deps) (*session.Outcome, *[crypto.KeyLe
 	if err != nil {
 		return nil, nil, fmt.Errorf("v6-tcp listen: %w", err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		ln.Close()
+		return nil, nil, errors.New("v6-tcp: listener addr not TCP6")
+	}
+	port := tcpAddr.Port
 	localAddrs := make([]string, 0, len(guas))
 	for _, gua := range guas {
 		localAddrs = append(localAddrs, net.JoinHostPort(gua, fmt.Sprint(port)))

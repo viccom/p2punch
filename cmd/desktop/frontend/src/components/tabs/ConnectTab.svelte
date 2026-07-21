@@ -72,7 +72,7 @@
     </div>
   </div>
   <div class="form-group" style="margin-top:12px">
-    <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,quic-v6,quic-v4,tcp-v4）</label>
+    <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4,tcp-v4）</label>
     <div class="mode-chips">
       {#each MODE_LIST as m}
         <button type="button" class="mode-chip" class:active={selected.has(m)} on:click={() => toggleMode(m)}>{m}</button>

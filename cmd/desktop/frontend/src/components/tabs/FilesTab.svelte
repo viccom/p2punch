@@ -1,13 +1,14 @@
 <script>
   import { files, status } from '../../lib/stores'
   import { selectFile } from '../../lib/api'
+  import { showToast } from '../../lib/toast'
 
   $: connected = $status.state === 'connected'
   $: sending = !!$files.active
 
   async function pickAndSend() {
     let path
-    try { path = await selectFile() } catch (e) { return }
+    try { path = await selectFile() } catch (e) { showToast('选择文件失败: ' + (e && e.message || e)); return }
     if (!path) return
     files.enqueuePaths([path])
   }

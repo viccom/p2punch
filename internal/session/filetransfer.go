@@ -52,9 +52,6 @@ const MaxFileSize = 1 << 30
 // SendFile sends a file over a new mux stream and returns structured results.
 // The caller is responsible for cleaning up the file afterwards.
 func SendFile(mux StreamMux, path string) (FileTransferResult, error) {
-	SpeedtestActive.Store(true)
-	defer SpeedtestActive.Store(false)
-
 	f, err := os.Open(path)
 	if err != nil {
 		return FileTransferResult{}, fmt.Errorf("open %s: %w", path, err)

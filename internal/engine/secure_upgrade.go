@@ -38,6 +38,10 @@ type lineWriter struct {
 func (w *lineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// 防 buf 无界增长：secure/easyp2p 按行写，正常远小于上限；理论无 \n 时超限丢弃半行
+	if len(w.buf)+len(p) > 64*1024 {
+		w.buf = w.buf[:0]
+	}
 	w.buf = append(w.buf, p...)
 	for {
 		i := bytes.IndexByte(w.buf, '\n')
@@ -80,6 +84,7 @@ func secureUpgrade(ctx context.Context, rawconn net.Conn, sharedKey *[32]byte,
 		cfg.KcpEncryption = false // DTLS 已加密，KCP 层无需重复加密
 	} else {
 		cfg.SecureLayer = "tls13"
+		cfg.KeepAlive = 30 // M7：启用 SO_KEEPALIVE，30s 探测早检测半开 TCP 连接
 	}
 
 	// TLS/DTLS PSK 模式两端都需要 PSK 派生的 ECDSA 证书（服务端 RequireAnyClientCert +

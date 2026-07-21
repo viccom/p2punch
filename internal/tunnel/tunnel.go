@@ -213,13 +213,19 @@ func (m *Manager) AcceptRemote(fields []string) error {
 		return fmt.Errorf("invalid TUNNEL:OPEN: expected 5 fields, got %d", len(fields))
 	}
 	var uid uint32
-	fmt.Sscanf(fields[0], "%d", &uid)
+	if _, err := fmt.Sscanf(fields[0], "%d", &uid); err != nil {
+		return fmt.Errorf("invalid uid %q: %w", fields[0], err)
+	}
 	proto := fields[1]
 	var lport, rport int
-	fmt.Sscanf(fields[2], "%d", &lport)
+	if _, err := fmt.Sscanf(fields[2], "%d", &lport); err != nil {
+		return fmt.Errorf("invalid localPort %q: %w", fields[2], err)
+	}
 	// fields: [3]=host, [4]=port
 	host := fields[3]
-	fmt.Sscanf(fields[4], "%d", &rport)
+	if _, err := fmt.Sscanf(fields[4], "%d", &rport); err != nil {
+		return fmt.Errorf("invalid remotePort %q: %w", fields[4], err)
+	}
 
 	params := Params{
 		Protocol:   proto,
