@@ -178,7 +178,13 @@ func (s *secureSession) CreateTunnel(p tunnel.Params) (TunnelInfo, error) {
 			return TunnelInfo{}, fmt.Errorf("start tcp listener: %w", err)
 		}
 	case "udp":
-		go tunnel.StartUDPListener(t, s.mux)
+		// C4：同步 setup（端口占用等错误不再被 go 吞），再异步 serve
+		uln, ust, uerr := tunnel.SetupUDPListener(t, s.mux)
+		if uerr != nil {
+			s.tm.Close(t.ID)
+			return TunnelInfo{}, fmt.Errorf("start udp listener: %w", uerr)
+		}
+		go tunnel.ServeUDPListener(t, uln, ust)
 	default:
 		s.tm.Close(t.ID)
 		return TunnelInfo{}, fmt.Errorf("unsupported protocol %q", p.Protocol)
@@ -228,6 +234,8 @@ func (s *secureSession) Run(ctx context.Context) error {
 		defer wg.Done()
 		defer s.cancel()
 		scanner := bufio.NewScanner(s.mainStream)
+		// 允许最大 1MB 行：默认 64KB 上限下，对端发 >64KB 的 MSG 行会触发 ErrTooLong 断连。
+		scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" || isProtocolNoise(line) {

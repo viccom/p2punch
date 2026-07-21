@@ -50,10 +50,11 @@ type Tunnel struct {
 	Params Params
 	Stats  Stats       // use AddIn/AddOut for atomic updates
 
-	status Status
-	mu     sync.Mutex
-	closer io.Closer   // local listener; closed on stop
-	done   chan struct{}
+	status      Status
+	mu          sync.Mutex
+	closer      io.Closer   // local listener; closed on stop
+	done        chan struct{}
+	activeConns []io.Closer // 活跃数据 conn（st/local/remote），stop 关闭以中断转发（C3）
 }
 
 func (t *Tunnel) addIn(n uint64)  { atomic.AddUint64(&t.Stats.BytesIn, n) }
@@ -74,14 +75,49 @@ func (t *Tunnel) Status() Status {
 // StringID returns the human-readable tunnel identifier.
 func (t *Tunnel) StringID() string { return fmt.Sprintf("tun-%d", t.ID) }
 
+// trackConn 注册活跃数据 conn，使 stop 能关闭（C3：CloseTunnel 中断活跃转发，
+// 不留僵尸连接）。若注册时 tunnel 已 stop，立即关闭该 conn 防泄漏。
+func (t *Tunnel) trackConn(c io.Closer) {
+	t.mu.Lock()
+	select {
+	case <-t.done:
+		t.mu.Unlock()
+		c.Close()
+		return
+	default:
+		t.activeConns = append(t.activeConns, c)
+		t.mu.Unlock()
+	}
+}
+
+// untrackConn 在数据 conn 自然关闭后移除注册（避免 stop 重复关闭已关 conn）。
+func (t *Tunnel) untrackConn(c io.Closer) {
+	t.mu.Lock()
+	for i, x := range t.activeConns {
+		if x == c {
+			t.activeConns = append(t.activeConns[:i], t.activeConns[i+1:]...)
+			break
+		}
+	}
+	t.mu.Unlock()
+}
+
 func (t *Tunnel) stop() {
+	t.mu.Lock()
 	if t.closer != nil {
 		t.closer.Close()
 	}
+	conns := t.activeConns
+	t.activeConns = nil
 	select {
 	case <-t.done:
 	default:
 		close(t.done)
+	}
+	t.mu.Unlock()
+	// 在锁外关闭数据 conn（避免长 Close 持锁，也避免与 trackConn 的锁竞争）
+	for _, c := range conns {
+		c.Close()
 	}
 }
 

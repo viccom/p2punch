@@ -13,44 +13,57 @@ import (
 const clientTTL = 30 * time.Second
 
 type clientAddr struct {
-	addr      net.Addr
-	lastSeen  time.Time
+	addr     net.Addr
+	lastSeen time.Time
 }
 
-// StartUDPListener starts a UDP listener for the tunnel (initiator side).
-//
-// Opens a single mux stream for all UDP traffic. Each packet is framed
-// with a session ID derived from the client's address so responses can
-// be routed back.
-func StartUDPListener(t *Tunnel, mux StreamOpener) error {
+// SetupUDPListener 同步完成 ListenUDP + OpenStream + 写 header（initiator 侧）。
+// 返回 ln+st 供 ServeUDPListener 使用。失败返回 err——C4：让 CreateTunnel 见到
+// 启动错误（端口占用 / stream 耗尽 / 写失败），不再被 go 吞掉假装成功。
+func SetupUDPListener(t *Tunnel, mux StreamOpener) (*net.UDPConn, net.Conn, error) {
 	addr := fmt.Sprintf(":%d", t.Params.LocalPort)
 	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
-		return fmt.Errorf("resolve udp :%d: %w", t.Params.LocalPort, err)
+		return nil, nil, fmt.Errorf("resolve udp :%d: %w", t.Params.LocalPort, err)
 	}
 	ln, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		return fmt.Errorf("listen udp :%d: %w", t.Params.LocalPort, err)
+		return nil, nil, fmt.Errorf("listen udp :%d: %w", t.Params.LocalPort, err)
 	}
-	t.closer = ln
+	// H2：持锁 set closer + 检测 done，防止 stop 在 set 前跑（closer==nil 漏关 → 孤儿 listener）
+	t.mu.Lock()
+	select {
+	case <-t.done:
+		t.mu.Unlock()
+		ln.Close()
+		return nil, nil, fmt.Errorf("tunnel %s closed before listener bound", t.StringID())
+	default:
+		t.closer = ln
+		t.mu.Unlock()
+	}
 	log.Printf("[tunnel] %s listening on UDP :%d", t.StringID(), t.Params.LocalPort)
 
-	// Open a mux stream for all tunnel traffic
 	st, err := mux.OpenStream()
 	if err != nil {
 		ln.Close()
-		return fmt.Errorf("open udp stream: %w", err)
+		return nil, nil, fmt.Errorf("open udp stream: %w", err)
 	}
-
-	// Write header
 	header := make([]byte, 8)
 	putUint32(header[0:4], UDPMagic)
 	putUint32(header[4:8], t.ID)
 	if _, err := st.Write(header); err != nil {
 		st.Close()
 		ln.Close()
-		return fmt.Errorf("write udp header: %w", err)
+		return nil, nil, fmt.Errorf("write udp header: %w", err)
 	}
+	return ln, st, nil
+}
+
+// ServeUDPListener 跑 UDP 隧道的读写循环，阻塞到 t.done。C3：track st 使 stop
+// 能中断活跃转发（不留僵尸 stream）。
+func ServeUDPListener(t *Tunnel, ln *net.UDPConn, st net.Conn) {
+	t.trackConn(st)
+	defer t.untrackConn(st)
 
 	// Client address registry for response routing
 	var clientsMu sync.Mutex
@@ -77,7 +90,7 @@ func StartUDPListener(t *Tunnel, mux StreamOpener) error {
 		}
 	}()
 
-	// Read from local UDP clients → write to QUIC stream
+	// Read from local UDP clients → write to mux stream
 	go func() {
 		defer st.Close()
 		defer ln.Close()
@@ -113,7 +126,7 @@ func StartUDPListener(t *Tunnel, mux StreamOpener) error {
 		}
 	}()
 
-	// Read from QUIC stream → write to local UDP clients
+	// Read from mux stream → write to local UDP clients
 	go func() {
 		buf := make([]byte, udpHeaderSize+udpMaxData)
 		for {
@@ -160,21 +173,23 @@ func StartUDPListener(t *Tunnel, mux StreamOpener) error {
 	}()
 
 	<-t.done
-	return nil
 }
 
 // handleUDPStream handles an incoming UDP data stream (acceptor side).
 //
-// Per-request UDP socket: each incoming frame from the QUIC stream gets its
+// Per-request UDP socket: each incoming frame from the mux stream gets its
 // own short-lived connected UDP socket. This isolates request/response
 // streams so concurrent clients (multiple LAN hosts hitting the same DNS
 // tunnel) don't have their responses routed to whichever client happened
-// to send last — the original bug when a single sock + lastKey was shared.
+// to send last.
 //
 // The write to the mux stream is serialised through stMu because mux
 // streams are not safe for concurrent Write.
 func handleUDPStream(t *Tunnel, st net.Conn, _ bool) {
 	defer st.Close()
+	// C3：注册 st，使 stop 能中断活跃转发
+	t.trackConn(st)
+	defer t.untrackConn(st)
 
 	target := net.JoinHostPort(t.Params.TargetHost, fmt.Sprint(t.Params.TargetPort))
 	remoteAddr, err := net.ResolveUDPAddr("udp", target)

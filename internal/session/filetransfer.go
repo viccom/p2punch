@@ -167,8 +167,15 @@ func HandleFileRX(st net.Conn, onComplete func(fileName, savePath string, size i
 	defer out.Close()
 
 	start := time.Now()
-	written, _ := io.Copy(out, io.LimitReader(st, int64(fileSize)))
+	written, copyErr := io.Copy(out, io.LimitReader(st, int64(fileSize)))
 	elapsed := time.Since(start)
+	if copyErr != nil {
+		// 网络/连接中断：删除残缺半成品，不触发 onComplete——失败不得上报为成功。
+		_ = os.Remove(fileName)
+		log.Printf("[RECV] %s FAILED: copy aborted at %s / %s: %v",
+			fileName, netutil.FormatSize(written), netutil.FormatSize(int64(fileSize)), copyErr)
+		return
+	}
 	mbps := float64(written) * 8 / elapsed.Seconds() / 1_000_000
 	log.Printf("[RECV] %s saved: %s in %v = %.2f Mbps",
 		fileName, netutil.FormatSize(written), elapsed.Round(time.Millisecond), mbps)

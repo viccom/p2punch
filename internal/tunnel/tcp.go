@@ -18,7 +18,17 @@ func StartTCPListener(t *Tunnel, mux StreamOpener) error {
 	if err != nil {
 		return fmt.Errorf("listen tcp :%d: %w", t.Params.LocalPort, err)
 	}
-	t.closer = ln
+	// H2：持锁 set closer + 检测 done，防止 stop 在 set 前跑（closer==nil 漏关 → 孤儿 listener）
+	t.mu.Lock()
+	select {
+	case <-t.done:
+		t.mu.Unlock()
+		ln.Close()
+		return fmt.Errorf("tunnel %s closed before listener bound", t.StringID())
+	default:
+		t.closer = ln
+		t.mu.Unlock()
+	}
 	log.Printf("[tunnel] %s listening on :%d", t.StringID(), t.Params.LocalPort)
 
 	go func() {
@@ -49,6 +59,11 @@ func (t *Tunnel) bridgeTCP(mux StreamOpener, local *net.TCPConn) {
 		local.Close()
 		return
 	}
+	// C3：注册 st+local，使 stop 能中断活跃转发（不留僵尸连接）
+	t.trackConn(st)
+	t.trackConn(local)
+	defer t.untrackConn(st)
+	defer t.untrackConn(local)
 
 	// Write header: magic + tunnel ID
 	header := make([]byte, 8)
@@ -90,6 +105,11 @@ func handleTCPStream(t *Tunnel, st net.Conn) {
 		log.Printf("[tunnel] %s dial %s: %v", t.StringID(), target, err)
 		return
 	}
+	// C3：注册 st+remote，使 stop 能中断活跃转发
+	t.trackConn(st)
+	t.trackConn(remote)
+	defer t.untrackConn(st)
+	defer t.untrackConn(remote)
 	defer remote.Close()
 
 	// Bidirectional copy between remote target and QUIC stream

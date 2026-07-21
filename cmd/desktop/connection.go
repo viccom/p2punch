@@ -157,15 +157,23 @@ func (a *App) tryConnect(deps engine.Deps, modeList []string, loopID uint64) boo
 
 		<-runDone // 阻塞到 session 结束
 
+		// loopID 守卫：session 结束期间若用户已 Disconnect+重 Connect（loopID 已变），
+		// 不覆盖新循环的状态——否则旧收尾会把新循环的 connecting 清成 disconnected，
+		// 导致 UI 闪烁回退。仅在自己仍是当前循环时清理 + emit。
 		a.mu.Lock()
-		a.sess = nil
-		a.status = "disconnected"
-		a.transport = ""
-		a.mode = ""
-		a.local = ""
-		a.remote = ""
+		isCurrent := a.loopID == loopID
+		if isCurrent {
+			a.sess = nil
+			a.status = "disconnected"
+			a.transport = ""
+			a.mode = ""
+			a.local = ""
+			a.remote = ""
+		}
 		a.mu.Unlock()
-		a.emitStatus()
+		if isCurrent {
+			a.emitStatus()
+		}
 		return true
 	}
 

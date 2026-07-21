@@ -687,12 +687,11 @@ func configTCPKeepalive(conn net.Conn, keepAlive int) {
 	}
 }
 
+// configUDPConn 原本设 512KB buffer；p2puch 本地改动：删除该设置——
+// 调用方（engine mode 的 transport.TuneUDPBuffers）已设 16MB（BDP 调优），
+// 此处重置 512KB 会覆盖之，导致高速 UDP 传输内核丢包（跑不满带宽）。
 func configUDPConn(conn net.Conn) {
-	udpConn, ok := conn.(*net.UDPConn)
-	if ok {
-		udpConn.SetReadBuffer(512 * 1024)
-		udpConn.SetWriteBuffer(512 * 1024)
-	}
+	_ = conn
 }
 
 func startUDPKeepAlive(ctx context.Context, conn net.PacketConn, raddr net.Addr, data []byte, initInterval time.Duration, intervalChange <-chan time.Duration) {

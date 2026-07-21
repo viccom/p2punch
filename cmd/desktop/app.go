@@ -103,7 +103,6 @@ func (a *App) Disconnect() {
 	cancel := a.cancelFn
 	sess := a.sess
 	a.sess = nil
-	a.sess = nil
 	a.cancelFn = nil
 	a.status = "disconnected"
 	a.stopping = true // 标记主动断开，runConnection 退出重连循环
@@ -233,7 +232,7 @@ func (a *App) RemoveTunnelConfig(index int) error {
 	a.persistTunnels()
 	if sess != nil {
 		for _, t := range sess.ListTunnels() {
-			if t.LocalPort == removed.LocalPort {
+			if t.LocalPort == removed.LocalPort && t.Protocol == removed.Protocol {
 				_ = sess.CloseTunnel(t.ID)
 				break
 			}
@@ -258,7 +257,7 @@ func (a *App) UpdateTunnelConfig(index int, cfg TunnelConfig) error {
 	if sess != nil {
 		// 按旧 LocalPort 关旧隧道
 		for _, t := range sess.ListTunnels() {
-			if t.LocalPort == old.LocalPort {
+			if t.LocalPort == old.LocalPort && t.Protocol == old.Protocol {
 				_ = sess.CloseTunnel(t.ID)
 				break
 			}
