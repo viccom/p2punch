@@ -1,0 +1,16 @@
+# build artifacts
+*.exe
+cmd/desktop/build/bin/
+/desktop.exe
+
+# frontend generated (wails build / npm)
+cmd/desktop/frontend/node_modules/
+cmd/desktop/frontend/package-lock.json
+cmd/desktop/frontend/package.json.md5
+cmd/desktop/frontend/wailsjs/
+
+# keep tracked: cmd/desktop/frontend/dist/ (embedded via go:embed) + src/
+
+# OS
+.DS_Store
+Thumbs.db
