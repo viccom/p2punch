@@ -594,6 +594,25 @@ func TestHandleSendFileFilename(t *testing.T) {
 	}
 }
 
+// TestAutoConnectInvalidModes: 配置 modes 非法时，AutoConnect 应回退默认链而非吞错哑掉
+// （modeList=nil 会让 runConnection 空链无限退避）。预设 stopping=true 让 goroutine 立即
+// 退出；断言仍 state=connecting + loopID=1，证明走了回退 + 启动路径（非早退、非 panic）。
+func TestAutoConnectInvalidModes(t *testing.T) {
+	d := newTestDaemon(t)
+	d.cfg.Room = "testroom12345"
+	d.cfg.Modes = "bogus-mode"
+	d.stopping = true
+	d.AutoConnect()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.loopID != 1 {
+		t.Errorf("loopID = %d, want 1 (invalid modes should fall back, not abort)", d.loopID)
+	}
+	if d.state != "connecting" {
+		t.Errorf("state = %q, want connecting (fallback should still start connection)", d.state)
+	}
+}
+
 // ---- Phase 5 回归：AutoConnect / Shutdown ----
 
 // TestAutoConnectNoRoom: room 空 → AutoConnect 直接 return，不启 runConnection goroutine
@@ -620,6 +639,9 @@ func TestAutoConnectWithRoom(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.loopID != 1 {
 		t.Errorf("loopID = %d, want 1 (AutoConnect should increment + start goroutine)", d.loopID)
+	}
+	if d.state != "connecting" {
+		t.Errorf("state = %q, want connecting (AutoConnect must set state before starting goroutine)", d.state)
 	}
 }
 

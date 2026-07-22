@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { status, files } from './lib/stores'
   import { startEventListeners } from './lib/events'
-  import { disconnect } from './lib/api'
+  import { disconnect, status as fetchStatus } from './lib/api'
   import { showToast } from './lib/toast'
   import ConnectTab from './components/tabs/ConnectTab.svelte'
   import ChatTab from './components/tabs/ChatTab.svelte'
@@ -11,7 +11,13 @@
   import TunnelsTab from './components/tabs/TunnelsTab.svelte'
 
   let activeTab = 'connect'
-  onMount(startEventListeners)
+  onMount(() => {
+    // SSE 只推订阅后的增量，订阅前 emit 的 connecting 会被 broadcast 丢弃。启动时先
+    // GET /api/status 拉一次快照同步 store，否则后端 AutoConnect 已在连接、前端却显示
+    // disconnected，用户误点 Connect 撞 409（前后端状态不一致的根因）。
+    fetchStatus().then(s => status.set(s)).catch(() => {})
+    startEventListeners()
+  })
 
   const tabs = [
     { id: 'connect', label: 'Connect' },

@@ -29,12 +29,12 @@ func main() {
 	d.Shutdown()
 }
 
-// defaultConfigPath 返回 cli 配置文件默认路径（Linux: ~/.config/p2puch/cli.json）。
+// defaultConfigPath 返回 cli 配置文件默认路径（Linux: ~/.config/p2punch/cli.json）。
 // 仅计算字符串（用作 flag 默认值），不做 MkdirAll 副作用——目录由 SaveConfig/configPath 按需创建。
 func defaultConfigPath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil || dir == "" {
-		return filepath.Join(os.Getenv("HOME"), ".config", "p2puch", "cli.json")
+		return filepath.Join(os.Getenv("HOME"), ".config", "p2punch", "cli.json")
 	}
-	return filepath.Join(dir, "p2puch", "cli.json")
+	return filepath.Join(dir, "p2punch", "cli.json")
 }

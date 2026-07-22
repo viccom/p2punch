@@ -89,11 +89,24 @@ func (d *Daemon) AutoConnect() {
 		log.Printf("no room configured, waiting for POST /api/connect")
 		return
 	}
-	modeList, _ := engine.ParseModes(d.cfg.Modes) // 空 = 默认链（ParseModes 内部填）
+	modeList, err := engine.ParseModes(d.cfg.Modes) // 空 = 默认链（ParseModes 内部填）
+	if err != nil {
+		// 配置 modes 被手动改成非法值时回退默认链，而非静默吞错（否则 modeList=nil →
+		// runConnection 空链无限 "all modes failed" 退避重连，违反大声失败）。handleConnect
+		// 对同样输入返 400；自连场景无 UI 可拦，故回退而非拒绝。
+		log.Printf("auto-connect: invalid modes %q in config, falling back to default chain: %v", d.cfg.Modes, err)
+		modeList, _ = engine.ParseModes("") // 空串必合法 → 默认链
+	}
+	// 与 handleConnect 对齐：先把 state 置 connecting 再启 goroutine。否则 state 要等
+	// runConnection 调度进 tryConnect 才变，此窗口期 GET /api/status 返回假 disconnected，
+	// 与"已在自连"的真实状态不符——这是前后端状态不一致的根因。
 	d.mu.Lock()
+	d.state = "connecting"
+	d.stopping = false
 	d.loopID++
 	id := d.loopID
 	d.mu.Unlock()
+	d.emitStatus()
 	log.Printf("auto-connect: room=%q modes=%q", d.cfg.Room, d.cfg.Modes)
 	go d.runConnection(d.cfg.ConnectOpts(), modeList, id)
 }
