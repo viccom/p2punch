@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -238,5 +241,282 @@ func TestSSEHandlerEndToEnd(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("SSE read timed out (no event received)")
+	}
+}
+
+// ---- Phase 3: 隧道 CRUD + 消息 + 测速 + 文件上传 ----
+
+// TestHandleListTunnelsEmpty: disconnected + 无隧道 → 200 + 空数组。
+func TestHandleListTunnelsEmpty(t *testing.T) {
+	d := newTestDaemon(t)
+	rec := do(t, d, http.MethodGet, "/api/tunnels", nil)
+	if rec.Code != 200 {
+		t.Fatalf("GET tunnels: code = %d, want 200", rec.Code)
+	}
+	var got []TunnelConfigView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v body=%q", err, rec.Body.String())
+	}
+	if len(got) != 0 {
+		t.Errorf("empty list: len = %d, want 0", len(got))
+	}
+}
+
+// TestHandleListTunnelsWrongMethod: list 仅注册 GET → 未注册的 PUT/DELETE 应返 405。
+// 注：POST /api/tunnels 命中 add handler（400），不是 list；这是 Go 1.22 method-aware mux 的预期。
+func TestHandleListTunnelsWrongMethod(t *testing.T) {
+	d := newTestDaemon(t)
+	rec := do(t, d, http.MethodPut, "/api/tunnels", nil)
+	if rec.Code != 405 {
+		t.Errorf("PUT list tunnels: code = %d, want 405", rec.Code)
+	}
+	rec = do(t, d, http.MethodDelete, "/api/tunnels", nil)
+	if rec.Code != 405 {
+		t.Errorf("DELETE list tunnels: code = %d, want 405", rec.Code)
+	}
+}
+
+// TestHandleAddTunnelValidation: 缺字段 → 400，不写入内存。
+func TestHandleAddTunnelValidation(t *testing.T) {
+	d := newTestDaemon(t)
+	// 缺 protocol
+	rec := do(t, d, http.MethodPost, "/api/tunnels", TunnelConfig{LocalPort: 8080, TargetHost: "127.0.0.1", TargetPort: 80})
+	if rec.Code != 400 {
+		t.Errorf("missing protocol: code = %d, want 400", rec.Code)
+	}
+	// 缺 targetHost
+	rec = do(t, d, http.MethodPost, "/api/tunnels", TunnelConfig{Protocol: "tcp", LocalPort: 8080, TargetPort: 80})
+	if rec.Code != 400 {
+		t.Errorf("missing targetHost: code = %d, want 400", rec.Code)
+	}
+	if len(d.tunnelCfgs) != 0 {
+		t.Errorf("invalid add should not write to memory: got %d entries", len(d.tunnelCfgs))
+	}
+}
+
+// TestHandleAddTunnelRoundTrip: 合法 POST → 200 + 内存含项 + 持久化文件含项 + GET 可见。
+func TestHandleAddTunnelRoundTrip(t *testing.T) {
+	d := newTestDaemon(t)
+	cfg := TunnelConfig{Protocol: "tcp", LocalPort: 8080, TargetHost: "127.0.0.1", TargetPort: 80, AppProto: "http"}
+	rec := do(t, d, http.MethodPost, "/api/tunnels", cfg)
+	if rec.Code != 200 {
+		t.Fatalf("POST add: code = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if len(d.tunnelCfgs) != 1 || d.tunnelCfgs[0].LocalPort != 8080 {
+		t.Errorf("in-memory tunnelCfgs: %+v", d.tunnelCfgs)
+	}
+
+	// GET → 含新隧道（disconnected → ID/Active 为零值）
+	rec = do(t, d, http.MethodGet, "/api/tunnels", nil)
+	if rec.Code != 200 {
+		t.Fatalf("GET list: code = %d", rec.Code)
+	}
+	var got []TunnelConfigView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(got) != 1 || got[0].LocalPort != 8080 || got[0].TargetHost != "127.0.0.1" || got[0].Active {
+		t.Errorf("list view mismatch: %+v", got)
+	}
+
+	// 持久化：文件可重新读出
+	reloaded := LoadConfig(d.configPath)
+	if len(reloaded.TunnelConfigs) != 1 || reloaded.TunnelConfigs[0].LocalPort != 8080 {
+		t.Errorf("persisted TunnelConfigs: %+v", reloaded.TunnelConfigs)
+	}
+}
+
+// TestHandleRemoveTunnel: 有效 index → 移除 + 持久化；越界 index → 400。
+func TestHandleRemoveTunnel(t *testing.T) {
+	d := newTestDaemon(t)
+	// 预置两条
+	d.tunnelCfgs = []TunnelConfig{
+		{Protocol: "tcp", LocalPort: 8080, TargetHost: "a", TargetPort: 80},
+		{Protocol: "udp", LocalPort: 5353, TargetHost: "b", TargetPort: 53},
+	}
+	_ = SaveConfig(d.configPath, Config{TunnelConfigs: d.tunnelCfgs})
+
+	// 越界 → 400，list 不变
+	rec := do(t, d, http.MethodDelete, "/api/tunnels/5", nil)
+	if rec.Code != 400 {
+		t.Errorf("oob delete: code = %d, want 400", rec.Code)
+	}
+	if len(d.tunnelCfgs) != 2 {
+		t.Errorf("oob delete mutated list: len = %d", len(d.tunnelCfgs))
+	}
+
+	// 非法 index（非数字） → 400
+	rec = do(t, d, http.MethodDelete, "/api/tunnels/abc", nil)
+	if rec.Code != 400 {
+		t.Errorf("non-numeric index: code = %d, want 400", rec.Code)
+	}
+
+	// 合法删除 → 200，剩 1 条，文件同步
+	rec = do(t, d, http.MethodDelete, "/api/tunnels/0", nil)
+	if rec.Code != 200 {
+		t.Fatalf("DELETE /0: code = %d", rec.Code)
+	}
+	if len(d.tunnelCfgs) != 1 || d.tunnelCfgs[0].LocalPort != 5353 {
+		t.Errorf("after delete: %+v", d.tunnelCfgs)
+	}
+	reloaded := LoadConfig(d.configPath)
+	if len(reloaded.TunnelConfigs) != 1 || reloaded.TunnelConfigs[0].LocalPort != 5353 {
+		t.Errorf("persisted after delete: %+v", reloaded.TunnelConfigs)
+	}
+}
+
+// TestHandleUpdateTunnel: 合法 PUT → 替换条目 + 持久化；越界 → 400。
+func TestHandleUpdateTunnel(t *testing.T) {
+	d := newTestDaemon(t)
+	d.tunnelCfgs = []TunnelConfig{
+		{Protocol: "tcp", LocalPort: 8080, TargetHost: "old", TargetPort: 80},
+	}
+	_ = SaveConfig(d.configPath, Config{TunnelConfigs: d.tunnelCfgs})
+
+	// 越界
+	rec := do(t, d, http.MethodPut, "/api/tunnels/9", TunnelConfig{Protocol: "tcp", LocalPort: 9090, TargetHost: "new", TargetPort: 443})
+	if rec.Code != 400 {
+		t.Errorf("oob update: code = %d, want 400", rec.Code)
+	}
+
+	// 合法
+	rec = do(t, d, http.MethodPut, "/api/tunnels/0", TunnelConfig{Protocol: "udp", LocalPort: 5353, TargetHost: "new", TargetPort: 53})
+	if rec.Code != 200 {
+		t.Fatalf("PUT update: code = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if d.tunnelCfgs[0].LocalPort != 5353 || d.tunnelCfgs[0].TargetHost != "new" || d.tunnelCfgs[0].Protocol != "udp" {
+		t.Errorf("after update: %+v", d.tunnelCfgs[0])
+	}
+	reloaded := LoadConfig(d.configPath)
+	if reloaded.TunnelConfigs[0].LocalPort != 5353 {
+		t.Errorf("persisted after update: %+v", reloaded.TunnelConfigs[0])
+	}
+}
+
+// TestHandleSendMessageNotConnected: 未连接 → 400。
+func TestHandleSendMessageNotConnected(t *testing.T) {
+	d := newTestDaemon(t)
+	rec := do(t, d, http.MethodPost, "/api/message", map[string]string{"text": "hi"})
+	if rec.Code != 400 {
+		t.Errorf("send while disconnected: code = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "not connected") {
+		t.Errorf("body should mention not connected, got %q", rec.Body.String())
+	}
+	// GET → 405
+	rec = do(t, d, http.MethodGet, "/api/message", nil)
+	if rec.Code != 405 {
+		t.Errorf("GET message: code = %d, want 405", rec.Code)
+	}
+}
+
+// TestHandleSpeedtestNotConnected: 未连接 → 400。
+func TestHandleSpeedtestNotConnected(t *testing.T) {
+	d := newTestDaemon(t)
+	rec := do(t, d, http.MethodPost, "/api/speedtest", map[string]int{"mb": 10})
+	if rec.Code != 400 {
+		t.Errorf("speedtest while disconnected: code = %d, want 400", rec.Code)
+	}
+	rec = do(t, d, http.MethodGet, "/api/speedtest", nil)
+	if rec.Code != 405 {
+		t.Errorf("GET speedtest: code = %d, want 405", rec.Code)
+	}
+}
+
+// TestHandleSendFileNotConnected: 未连接 → 400（即使 multipart 也走会话检查）。
+func TestHandleSendFileNotConnected(t *testing.T) {
+	d := newTestDaemon(t)
+	body, ct := buildMultipart(t, "hello.txt", "hello world")
+	req := httptest.NewRequest(http.MethodPost, "/api/sendfile", body)
+	req.Header.Set("Content-Type", ct)
+	rec := httptest.NewRecorder()
+	mux := http.NewServeMux()
+	d.registerAPI(mux)
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Errorf("sendfile while disconnected: code = %d, want 400", rec.Code)
+	}
+	// GET → 405
+	rec = do(t, d, http.MethodGet, "/api/sendfile", nil)
+	if rec.Code != 405 {
+		t.Errorf("GET sendfile: code = %d, want 405", rec.Code)
+	}
+}
+
+// buildMultipart 构造 (multipart body, content-type) — 测试 /api/sendfile 上传用。
+func buildMultipart(t *testing.T, filename, content string) (*bytes.Buffer, string) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	w := multipart.NewWriter(buf)
+	fw, err := w.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := io.WriteString(fw, content); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	return buf, w.FormDataContentType()
+}
+
+// 辅助 sanity check：buildMultipart 在不写文件的前提下能跑通
+func TestBuildMultipartHelper(t *testing.T) {
+	buf, ct := buildMultipart(t, "x.txt", "abc")
+	if ct == "" {
+		t.Fatal("content-type empty")
+	}
+	if !strings.Contains(buf.String(), "abc") {
+		t.Fatalf("multipart body missing content: %q", buf.String())
+	}
+}
+
+// 间接覆盖 persistTunnels 路径：delete 触发持久化后，文件 inode 存在且可读。
+// 之前通过 RoundTrip + Update + Delete 测试已经覆盖持久化内容；此处仅兜底文件存在。
+func TestPersistTunnelsFileExists(t *testing.T) {
+	d := newTestDaemon(t)
+	d.tunnelCfgs = []TunnelConfig{{Protocol: "tcp", LocalPort: 1111, TargetHost: "x", TargetPort: 1}}
+	d.persistTunnels()
+	if _, err := os.Stat(d.configPath); err != nil {
+		t.Fatalf("config file not created: %v", err)
+	}
+}
+
+// TestNewDaemonLoadsTunnelsFromConfig: 启动时持久化的 tunnelConfigs 必须拷到运行时
+// tunnelCfgs，否则重启后 GET /api/tunnels 返回 []（持久化丢失）。
+func TestNewDaemonLoadsTunnelsFromConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cli.json")
+	want := []TunnelConfig{
+		{Protocol: "tcp", LocalPort: 2222, TargetHost: "127.0.0.1", TargetPort: 22},
+		{Protocol: "udp", LocalPort: 5353, TargetHost: "1.1.1.1", TargetPort: 53},
+	}
+	if err := SaveConfig(cfgPath, Config{Room: "r", TunnelConfigs: want}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	d, err := NewDaemon(":0", cfgPath, "", "")
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	if len(d.tunnelCfgs) != len(want) {
+		t.Fatalf("loaded len = %d, want %d", len(d.tunnelCfgs), len(want))
+	}
+	for i, w := range want {
+		if d.tunnelCfgs[i] != w {
+			t.Errorf("[%d] got %+v, want %+v", i, d.tunnelCfgs[i], w)
+		}
+	}
+	// 通过真实 HTTP 端点再确认（覆盖 mux→handler→cfg.tunnelCfgs 整条链路）。
+	rec := do(t, d, http.MethodGet, "/api/tunnels", nil)
+	if rec.Code != 200 {
+		t.Fatalf("GET: %d", rec.Code)
+	}
+	var got []TunnelConfigView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Errorf("via HTTP len = %d, want %d", len(got), len(want))
 	}
 }

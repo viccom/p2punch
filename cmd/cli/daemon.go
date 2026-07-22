@@ -38,6 +38,8 @@ type Daemon struct {
 }
 
 // NewDaemon 构造 daemon：加载配置，用 room/modes 覆盖（flag > 配置文件）。
+// 持久化的 tunnelConfigs 拷到运行时 tunnelCfgs，供 list/add/remove handler 与
+// 重连循环共享同一份内存；持久化重建是单一来源（文件 → 内存 → 文件）。
 func NewDaemon(api, configPath, roomOverride, modesOverride string) (*Daemon, error) {
 	cfg := LoadConfig(configPath)
 	if roomOverride != "" {
@@ -52,6 +54,7 @@ func NewDaemon(api, configPath, roomOverride, modesOverride string) (*Daemon, er
 		cfg:        cfg,
 		hub:        newSSEHub(),
 		state:      "disconnected",
+		tunnelCfgs: append([]TunnelConfig(nil), cfg.TunnelConfigs...),
 	}, nil
 }
 
