@@ -14,3 +14,8 @@ cmd/desktop/frontend/wailsjs/
 # OS
 .DS_Store
 Thumbs.db
+
+# gopls workspace (local only — 让 gopls 把 p2punch 当独立 workspace view，
+# 修复 "not included in a workspace module / undefined: Daemon" 误报)
+/go.work
+/go.work.sum
