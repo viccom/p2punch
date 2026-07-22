@@ -1,15 +1,15 @@
 # CLAUDE.md
 
-p2punch 是零基础设施的 P2P 桌面工具（wails v2 + Svelte）。fork gonc 的 `easyp2p`+`netx` 作打洞核心，参考 nattraversal 的应用层设计。
+p2punch 是零基础设施的 P2P 桌面工具（wails v2 + Svelte 5）。fork gonc 的 `easyp2p`+`netx`+`secure` 作打洞与加密核心，应用层（session/tunnel/crypto/room）自研，参考 nattraversal 设计。
 
 ## 项目概览
 
-两端 peer 经公共 MQTT broker（hivemq / emqx / mosquitto）交换地址 + 公共 STUN（cloudflare / google 等）发现 NAT 类型，NAT 感知打洞建立直连，承载消息 / 文件 / 测速 / 隧道。**零自建服务器**。
+两端 peer 经**公共 MQTT broker**（hivemq/emqx/mosquitto）交换地址 + **公共 STUN**（国内优先：miwifi/hitv/bilibili）发现 NAT 类型，NAT 感知打洞后 **secure 升级**（UDP=DTLS+KCP / TCP=TLS1.3 + yamux 多路复用），承载消息/文件/测速/隧道。**零自建服务器**（无 signal、无 relay、无自建 STUN）。
 
 ## 构建
 
 ```bash
-cd cmd/desktop && wails build    # 产物 build/bin/desktop.exe
+cd cmd/desktop && wails build    # 产物 build/bin/desktop.exe（单 exe 绿色版）
 cd cmd/desktop && wails dev      # 开发模式（热重载）
 go build ./...                   # 仅编译 Go
 go test ./...                    # 全测试
@@ -20,52 +20,60 @@ go test -race ./...              # 并发安全
 
 ```
 cmd/desktop/              wails 桌面（Svelte 5 Tab：Connect/Chat/Speed/Files/Tunnels）
-internal/session/         统一会话层（QUIC/TCP：消息/文件/测速/隧道）
-internal/engine/          模式编排（lan/v6/v4-udp/v4-tcp 调 easyp2p）
-internal/easyp2p/         fork gonc（MQTT信令/多STUN/NAT分类/打洞/LAN）→ 裸 conn + SharedKey
-internal/netx/            fork gonc（IP_TTL 控制 / BoundUDPConn / RaceDial）
-internal/crypto/          ECDHE(P-256)+HKDF+AES-256-GCM
-internal/tunnel/          端口映射（QUIC/TCP）
-internal/transport/       QUIC/TCP 调优
+internal/session/         统一会话层（secure 后端 + StreamMux：消息/文件/测速/隧道）
+internal/engine/          5 模式编排 + secureUpgrade + Registry/DefaultModes
+internal/easyp2p/         fork gonc（MQTT信令/多STUN/NAT分类/打洞/LAN）→ connected conn + SharedKey
+internal/secure/          fork gonc（DTLS+KCP+TLS 协商：DoNegotiationContext → NegotiatedConn）
+internal/netx/            fork gonc（ControlUDP/TCP 设 SO_REUSEADDR/PORT、BoundUDPConn、ConnFromPacketConn）
+internal/crypto/          ECDHE(P-256)+HKDF 密钥协商（sharedKey 来源；无自造加密层）
+internal/tunnel/          端口映射（TCP/UDP，基于 StreamMux）
+internal/transport/       TCP/UDP buffer 调优（TuneTCPConn/TuneUDPBuffers/ClearUDPDeadlines）
 internal/{heartbeat,netutil,misc}/   辅助
 ```
 
-数据流：`easyp2p` 打洞产出裸 `net.Conn` + ECDHE `SharedKey` → `engine` 解包（UDP→quicUpgrade 建 *quic.Conn；TCP→*net.TCPConn）→ `session.NewSession` 包装 → `desktop` 调用。
+数据流：`easyp2p` 打洞产出 **connected** `net.Conn`（`*net.UDPConn`/`*net.TCPConn`）+ ECDHE `SharedKey` → `engine.secureUpgrade`（`secure.DoNegotiationContext` + yamux → `StreamMux`）→ `session.NewSession` → `desktop` 调用。
 
-## 模式链
+## 连接策略栈（5 模式）
 
 | 模式 | 说明 | 默认 |
 |------|------|------|
-| `lan` | 同子网 UDP 多播发现，TCP 直连（<200ms） | 是 |
-| `v6` | IPv6 直连（无 NAT）→ QUIC | 是 |
-| `v4-udp` | IPv4 UDP 打洞（NAT 感知+低TTL+600生日悖论）→ QUIC | 是 |
-| `v4-tcp` | IPv4 TCP 打洞（+100端口+600+800worker） | 是 |
+| `lan` | 同子网 LAN 直连（多播发现 + TCP probe） | 是 |
+| `tcp-v6` | IPv6 双向 TCP probe（无 NAT）+ secure(TLS) | 是 |
+| `udp-v6` | IPv6 直连 UDP + secure(DTLS+KCP) | 是 |
+| `udp-v4` | IPv4 UDP 打洞（低 TTL + 600 端口生日悖论）+ secure(DTLS+KCP) | 是 |
+| `tcp-v4` | IPv4 TCP 打洞（+100 偏移 + 600×3 端口）+ secure(TLS) | **否** |
 
-默认链 `lan,v6,v4-udp,v4-tcp`，按序尝试首个成功者胜。**纯 P2P，无 relay**（symmetric×symmetric 等硬 NAT 接受不通）。
+默认链 `lan,tcp-v6,udp-v6,udp-v4`，按序尝试首个成功者胜。`tcp-v4` **不在默认链**：国内成功率 <10%，且其 TCP SYN 随机端口爆破（600×3）易触发运营商/路由器端口扫描检测致本地网络瘫痪——但仍可手选（`AllModes` 含 `tcp-v4`）。**纯 P2P，无 relay**（symmetric×symmetric 等硬 NAT 接受不通）。
 
-## 关键不变量（fork gonc 后**必须保留**，不可简化）
+## 关键不变量（修改传输/NAT/secure 逻辑前必读）
 
-1. UDP 低 TTL=5 + 爬 TTL（每轮 `ttl+=1`）+ 成功后改回 64
-2. 生日悖论 600 端口（UDP RDP/RSP；TCP 600×3 轮）
-3. TCP 端口 +100 偏移 + 800 worker 上限
-4. 三次握手 + pickOnce（只留第一个成功洞）
-5. NAT 三分类（easy/hard/symm）+ SelectRole
-6. `quic.Transport{Conn: udpConn}`（非旧 `quic.Listen` API）
-7. QUIC 流控窗口调优（`transport/config.go`，勿改回默认 512KB）
-8. UDP socket 生命周期 ≠ 函数作用域（QUIC 复用打洞 socket，session.Close 才关）
+1. **UDP 打洞 socket 是 connected 的**（已建立 NAT 映射、固定对端）。`secureUpgrade` 内部经 `secure.DoNegotiationContext` 用 `netx.PacketConnWrapper`+`BoundUDPConn` 处理 connected socket，**不重绑 unconnected**（重绑 = 新源端口 = NAT 映射失效）。这是取代 quic-go（要求 unconnected，重绑破坏映射）的根本差异。
+2. **secure 配置按传输类型**：UDP=`dtls`+`KcpWithUDP`+`KcpEncryption=false`（DTLS 已加密，KCP 不重复加密）；TCP=`tls13`+`KeepAlive=30`（SO_KEEPALIVE 探测半开连接）。`KeyType=PSK`，`Key=hex(sharedKey)`，`InsecureSkipVerify=true`（认证由 PSK 派生 ECDSA 证书 pinning `VerifyPeerCertificateByPSK` 完成，非 PKI）。
+3. **yamux Client/Server 必须配对**：v4/lan 沿用打洞 `info.IsClient`；v6 双向 probe 用地址字典序定角色。两端天然配对。
+4. **`StreamMux` 接口统一**（`OpenStream`/`AcceptStream`/`Close`）——消灭了 quic/tcp 双后端。session/tunnel/filetransfer/speedtest 全只依赖 `StreamMux`+`net.Conn`。**不要**再为不同传输写多套实现。
+5. **STUN 国内公共优先**：`STUNServers` 列表国内节点（miwifi/hitv/bilibili）在前，`GetPublicIP` 并发查询取**首个响应**——国内低延迟自然优先。勿改回纯国外（国内被墙，0 响应）。
+6. **`secure.NegotiatedConn.Close` 级联关闭**所有 ConnLayers（含底层打洞 socket）。session 层无需手动关 UDP socket。
+7. **重连退避**（`connection.go reconnectBackoff` 5/10/20/40/60s）：防 UDP 打洞包累积爆 conntrack 致本地网络瘫痪。勿改回 3s 固定无限重连。
+8. **room 校验** 8-32 字符 `[a-zA-Z0-9_-]`（`validateRoom`），默认硬件 ID 派生（`defaultRoom`）。
 
 ## 加密
 
-- **信令**（MQTT 地址交换）：PSK(room) + AES-256-GCM
-- **密钥协商**：ECDHE(P-256) → HKDF → 32B SharedKey
-- **传输**：QUIC TLS1.3；裸 TCP 用 `crypto.NewEncryptedConn(SharedKey)` AES-256-GCM
+- **密钥协商**：ECDHE(P-256) → HKDF → 32B `SharedKey`（`crypto/ecdhe.go`）
+- **传输加密由 secure 层负责**：UDP 走 DTLS+KCP，TCP 走 TLS1.3，PSK = `hex(SharedKey)` 派生 ECDSA 证书做相互 pinning
+- **不再有 AES-GCM 自造加密层**（迁移前 `crypto.NewEncryptedConn` 已删，避免与 secure 双重加密）
 
-## 信令协议（gonc MQTT，文本 JSON 加密载荷）
+## room 机制
 
-- 两端并发连 3 个公共 MQTT broker，订阅 `nat-exchange/<sha256(salt‖md5(room))[:16]>/addr`
-- STUN 并发查多服务器（2828ms 收全）→ NAT 分类
-- MQTT ExchangeAddress（PSK+AES-GCM 加密，含 ECDHE 公钥）
-- SelectRole + 打洞（UDP 低 TTL / TCP +100+600+800）+ 三次握手
+- **默认**：硬件 ID 派生（Win `MachineGuid`/Linux `/etc/machine-id`/Mac `IOPlatformUUID` → SHA256 → base36[:12]），`LoadConfig` 在 Room 为空时填充
+- 可手动输入 / 🎲 随机生成 / 持久化（下次启动回填）
+- **两端默认 room 不同**（各自硬件 ID 派生），连接需手动协调一致：一方告知 room，另一方输入覆盖
+- room 即 MQTT 信令 PSK + ECDHE 上下文，两端必须一致
+
+## 信令协议（gonc MQTT，文本）
+
+- 两端并发连 3 个公共 MQTT broker，订阅 `nat-exchange/<sha256(salt‖md5(room))[:16]>/...`
+- STUN 并发查多服务器（国内优先）→ NAT 三分类（easy/hard/symm）
+- MQTT ExchangeAddress（含 ECDHE 公钥）+ SelectRole + 打洞 + 三次握手
 
 ## 客户端运行时
 
@@ -77,8 +85,10 @@ internal/{heartbeat,netutil,misc}/   辅助
 - 注释 / 日志中文，标识符英文
 - conventional commits（`feat:` / `fix:` / `docs:`）
 - `internal/` 下每包单一职责
+- 前后端命名一致，不做名称映射
 
 ## 设计文档
 
 - `docs/superpowers/specs/2026-07-21-p2punch-design.md` — 设计 spec
-- `docs/superpowers/plans/2026-07-21-p2punch-implementation.md` — 5 阶段实施计划
+- `docs/superpowers/plans/2026-07-21-p2punch-implementation.md` — 实施计划
+- `docs/plans/v4-ng-implementation-plan.md` — QUIC→secure 迁移计划
