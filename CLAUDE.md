@@ -91,4 +91,3 @@ internal/{heartbeat,netutil,misc}/   辅助
 
 - `docs/superpowers/specs/2026-07-21-p2punch-design.md` — 设计 spec
 - `docs/superpowers/plans/2026-07-21-p2punch-implementation.md` — 实施计划
-- `docs/plans/v4-ng-implementation-plan.md` — QUIC→secure 迁移计划
