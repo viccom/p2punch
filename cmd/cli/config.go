@@ -75,18 +75,19 @@ type Status struct {
 }
 
 // LoadConfig 读取持久化配置；无文件/解析失败返回零值（room 填硬件 ID 默认，不报错）。
+// 每次按需调 defaultRoom()（lazy）：文件存在且 Room 非空时零硬件 ID IO，避开每次 CRUD
+// 触发 exec reg / 文件读 / sha256 的不必要开销。对齐桌面 LoadConfig 的 lazy 写法。
 func LoadConfig(path string) Config {
-	defRoom := defaultRoom()
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return Config{Room: defRoom} // 无配置文件（首次启动）→ 硬件ID派生默认 room
+		return Config{Room: defaultRoom()} // 无配置文件（首次启动）→ 硬件ID派生默认 room
 	}
 	var c Config
 	if json.Unmarshal(b, &c) != nil {
-		return Config{Room: defRoom}
+		return Config{Room: defaultRoom()}
 	}
 	if c.Room == "" {
-		c.Room = defRoom // 配置存在但 room 空 → 默认
+		c.Room = defaultRoom() // 配置存在但 room 空 → 默认（仅此路径调 exec reg query）
 	}
 	return c
 }
