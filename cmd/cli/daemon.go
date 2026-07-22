@@ -13,13 +13,14 @@ import (
 
 // Daemon 是 CLI daemon 的核心状态（对标桌面 App，去 wails ctx）。
 //
-// Phase 1（本文件）：HTTP server + 配置加载骨架；连接字段仅占位声明，逻辑留待 Phase 2。
+// Phase 1：HTTP server + 配置加载骨架；Phase 2：SSE 事件 + 连接重连循环 + 连接 REST 端点。
 type Daemon struct {
 	apiAddr    string
 	configPath string
 	cfg        Config
+	hub        *sseHub // SSE 事件广播（Phase 2，对标桌面 wails EventsEmit）
 
-	// 连接状态镜像（对标桌面 App.status/...）；Phase 2 在连接循环里改写。
+	// 连接状态镜像（对标桌面 App.status/...）；连接循环里改写。
 	mu        sync.Mutex
 	state     string // disconnected | connecting | connected
 	transport string // secure | ""
@@ -30,8 +31,6 @@ type Daemon struct {
 	// 以下为 Phase 2 连接循环所需的运行时字段，此处仅占位声明（不赋值/不读写）。
 	sess       session.Session    // 连接成功后由 runConnection 赋值
 	cancelFn   context.CancelFunc // 连接 context 取消函数
-	disabled   map[string]bool    // 永久禁用的 mode（连接失败剔除）
-	lastModes  []string           // 当前 mode 链
 	stopping   bool               // 主动断开标志（区别于 session 自然结束）
 	loopID     uint64             // 重连循环代际（新 Connect 递增，旧循环自退）
 	tunnelCfgs []TunnelConfig     // 用户配置的隧道（持久化 + 重连自愈）
@@ -51,8 +50,8 @@ func NewDaemon(api, configPath, roomOverride, modesOverride string) (*Daemon, er
 		apiAddr:    api,
 		configPath: configPath,
 		cfg:        cfg,
+		hub:        newSSEHub(),
 		state:      "disconnected",
-		disabled:   map[string]bool{},
 	}, nil
 }
 
@@ -60,9 +59,7 @@ func NewDaemon(api, configPath, roomOverride, modesOverride string) (*Daemon, er
 // main 在调用后阻塞于 SIGINT/SIGTERM，再调 Shutdown。
 func (d *Daemon) ServeHTTP() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]string{"ok": "1"}, http.StatusOK)
-	})
+	d.registerAPI(mux)
 
 	dist, err := fs.Sub(distFS, "frontend/dist")
 	if err != nil {
