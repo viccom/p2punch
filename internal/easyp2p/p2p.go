@@ -41,6 +41,8 @@ var (
 		"tcp://broker.hivemq.com:1883",
 		"tcp://broker.emqx.io:1883",
 		"tcp://test.mosquitto.org:1883",
+		// gonc 自建 broker：国内可达性优于纯国外公共节点，对齐 gonc 实测配置。
+		"tcp://guest:guest@mqtt.gonc.cc:1883",
 	}
 
 	PunchingShortTTL        int = DefaultPunchingShortTTL

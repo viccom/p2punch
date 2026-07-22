@@ -23,6 +23,8 @@ var (
 		"tcp://turn.cloudflare.com:80",
 		"udp://turn.cloudflare.com:53?3478",
 		"udp://stun.l.google.com:19302",
+		// gonc 自建 STUN：国内可达性优于纯国外节点，避免 STUN 0 响应致公网地址发现失败。
+		"stun.gonc.cc:3478",
 		"global.turn.twilio.com:3478",
 		"stun.nextcloud.com:443",
 	}

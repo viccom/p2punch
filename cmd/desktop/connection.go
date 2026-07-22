@@ -26,20 +26,59 @@ func (a *App) runConnection(opts ConnectOpts, modeList []string, loopID uint64) 
 		OnModeLog:   func(s string) { a.emit(evtModeLog, s) },
 	}
 
+	// 连续打洞失败计数 → 指数退避。打洞每轮向对端随机端口发 ~2400 个 UDP 包，每包在
+	// 路由器建一条 conntrack；3s 无限重连会让条目只增不减（UDP 超时 ~30s），累积爆表
+	// 致本地网络瘫痪（ping 网关不通）。失败越多退避越长，间隔 ≥20s 才稳态安全。
+	var failures int
 	for {
 		if a.isStopping(loopID) {
 			return
 		}
 
-		if !a.tryConnect(deps, modeList, loopID) {
-			return // 被 disconnect 取消
-		}
+		connected := a.tryConnect(deps, modeList, loopID)
 
 		if a.isStopping(loopID) {
-			return
+			return // 被 disconnect / 新 Connect 取消
 		}
-		a.emit(evtModeLog, "session ended, reconnecting in 3s...")
-		time.Sleep(3 * time.Second)
+
+		if connected {
+			// 连上过 session（已结束）：重置退避，快速重连
+			failures = 0
+			a.emit(evtModeLog, "session ended, reconnecting in 3s...")
+			a.sleepWithStop(loopID, 3*time.Second)
+		} else {
+			// 所有 mode 打洞失败：指数退避，防 conntrack 爆表
+			failures++
+			delay := reconnectBackoff(failures)
+			a.emit(evtModeLog, fmt.Sprintf("all modes failed (%d×), retrying in %v...", failures, delay))
+			a.sleepWithStop(loopID, delay)
+		}
+	}
+}
+
+// reconnectBackoff 返回连续打洞失败 N 次后的重连退避：5s→10s→20s→40s→60s（上限）。
+// 第 3 次起 ≥20s：UDP conntrack 超时 ~30s，间隔需 ≥20s 才不让条目只增不减。
+func reconnectBackoff(failures int) time.Duration {
+	shift := min(failures-1, 4)
+	return min(time.Duration(5<<uint(shift))*time.Second, 60*time.Second)
+}
+
+// sleepWithStop 睡 d，期间每 500ms 检查停止条件，可被 Disconnect / 新 Connect 快速中断。
+// 退避可达 60s，纯 time.Sleep 会让用户点 Disconnect 后等满才退出。
+func (a *App) sleepWithStop(loopID uint64, d time.Duration) {
+	deadline := time.NewTimer(d)
+	defer deadline.Stop()
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			return
+		case <-tick.C:
+			if a.isStopping(loopID) {
+				return
+			}
+		}
 	}
 }
 
@@ -51,7 +90,8 @@ func (a *App) isStopping(loopID uint64) bool {
 	return a.stopping || a.loopID != loopID
 }
 
-// tryConnect 跑一轮 mode 链尝试。返回 true 表示应重连，false 表示被取消。
+// tryConnect 跑一轮 mode 链尝试。返回 true=连上过 session（已结束，应重连）；
+// false=所有 mode 打洞失败或被取消（runConnection 用 isStopping 区分二者）。
 func (a *App) tryConnect(deps engine.Deps, modeList []string, loopID uint64) bool {
 	a.mu.Lock()
 	a.status = "connecting"
@@ -177,8 +217,8 @@ func (a *App) tryConnect(deps engine.Deps, modeList []string, loopID uint64) boo
 		return true
 	}
 
-	a.emit(evtModeLog, "all modes failed, will retry")
-	return true
+	a.emit(evtModeLog, "all modes failed")
+	return false
 }
 
 // closeOutcome releases a failed Outcome's underlying conn。
