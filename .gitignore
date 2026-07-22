@@ -5,6 +5,7 @@ cmd/desktop/build/bin/
 
 # frontend generated (wails build / npm)
 cmd/desktop/frontend/node_modules/
+cmd/cli/frontend/node_modules/
 cmd/desktop/frontend/package-lock.json
 cmd/desktop/frontend/package.json.md5
 cmd/desktop/frontend/wailsjs/
@@ -14,3 +15,8 @@ cmd/desktop/frontend/wailsjs/
 # OS
 .DS_Store
 Thumbs.db
+
+# gopls workspace (local only — 让 gopls 把 p2punch 当独立 workspace view，
+# 修复 "not included in a workspace module / undefined: Daemon" 误报)
+/go.work
+/go.work.sum

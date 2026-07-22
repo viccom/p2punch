@@ -16,10 +16,11 @@ go test ./...                    # 全测试
 go test -race ./...              # 并发安全
 ```
 
-## 分层架构（`internal/`）
+## 分层架构（`internal/` + `cmd/`）
 
 ```
 cmd/desktop/              wails 桌面（Svelte 5 Tab：Connect/Chat/Speed/Files/Tunnels）
+cmd/cli/                  CLI daemon 二进制（HTTP REST + 嵌入 Web UI，复用 internal/ + cmd/cli 自有 config/roomid，B 方案 desktop 零碰）
 internal/session/         统一会话层（secure 后端 + StreamMux：消息/文件/测速/隧道）
 internal/engine/          5 模式编排 + secureUpgrade + Registry/DefaultModes
 internal/easyp2p/         fork gonc（MQTT信令/多STUN/NAT分类/打洞/LAN）→ connected conn + SharedKey
@@ -29,6 +30,8 @@ internal/crypto/          ECDHE(P-256)+HKDF 密钥协商（sharedKey 来源；�
 internal/tunnel/          端口映射（TCP/UDP，基于 StreamMux）
 internal/transport/       TCP/UDP buffer 调优（TuneTCPConn/TuneUDPBuffers/ClearUDPDeadlines）
 internal/{heartbeat,netutil,misc}/   辅助
+docs/p2punchd.service     systemd unit（开机自连 daemon，REST API + 嵌入 UI）
+docs/build-cli.sh         三架构（arm64/amd64/arm）交叉编译 + vite 前端构建
 ```
 
 数据流：`easyp2p` 打洞产出 **connected** `net.Conn`（`*net.UDPConn`/`*net.TCPConn`）+ ECDHE `SharedKey` → `engine.secureUpgrade`（`secure.DoNegotiationContext` + yamux → `StreamMux`）→ `session.NewSession` → `desktop` 调用。
