@@ -25,7 +25,7 @@
   $: connected = $status.state === 'connected'
   $: dotClass = $status.state === 'connected' ? 'on' : $status.state === 'connecting' ? 'connecting' : ''
   $: statusText = $status.state === 'connected'
-    ? `Connected (${$status.transport})`
+    ? `Connected · ${$status.mode} (${$status.transport})`
     : $status.state === 'connecting'
     ? `Connecting… ${$status.mode}`
     : 'Disconnected'

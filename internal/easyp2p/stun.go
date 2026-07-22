@@ -19,14 +19,16 @@ var (
 	lastStunClient     *stun.Client
 	lastStunClientConn net.Conn
 	lastStunClientLock sync.Mutex
-	STUNServers        []string = []string{
-		"tcp://turn.cloudflare.com:80",
-		"udp://turn.cloudflare.com:53?3478",
-		"udp://stun.l.google.com:19302",
-		// gonc 自建 STUN：国内可达性优于纯国外节点，避免 STUN 0 响应致公网地址发现失败。
-		"stun.gonc.cc:3478",
-		"global.turn.twilio.com:3478",
-		"stun.nextcloud.com:443",
+	STUNServers []string = []string{
+		// 国内公共 STUN（Python 实测 10/10 成功，低延迟；GetPublicIP 并发查询取首个响应，
+		// 国内低延迟自然优先）。取代 stun.l.google.com（国内被墙无响应）与 stun.qq.com（已关停）。
+		"stun.miwifi.com:3478",        // 小米 ~6ms
+		"stun.hitv.com:3478",          // 海信 ~33ms
+		"stun.chat.bilibili.com:3478", // B站 ~33ms
+		// 国外公共 STUN（兜底，实测可达）
+		"global.turn.twilio.com:3478",  // ~63ms
+		"stun.cloudflare.com:3478",     // ~229ms
+		"tcp://turn.cloudflare.com:80", // TCP STUN（tcp4 模式用）
 	}
 )
 
