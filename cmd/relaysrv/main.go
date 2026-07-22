@@ -110,6 +110,7 @@ func main() {
 			tcpConn.SetKeepAlivePeriod(RelayKeepAlivePeriod)
 		}
 		log.Printf("new connection from %s", conn.RemoteAddr())
+		handleWG.Add(1) // 必须在 go 之前 Add，否则 WaitGroup 契约违规（见 handle 注释）
 		go handle(conn, relay, &handleWG)
 	}
 
@@ -141,8 +142,10 @@ func main() {
 //
 // transferred 标志的语义：RequestRelay 成功后 conn 所有权离开 handle（pending 队列或
 // io.Copy），defer 不再关闭；pending 超时路径由 handle 显式 Close 通知 client。
+//
+// WaitGroup 契约：wg.Add(1) 必须在 main 的 accept 循环里 go handle 之前调用，不能
+// 放到本函数首行——否则 shutdown 时 Wait 可能在尚未调度的 handle goroutine 之前返回。
 func handle(conn net.Conn, relay *RelayManager, wg *sync.WaitGroup) {
-	wg.Add(1)
 	defer wg.Done()
 
 	rawConn := conn // saved before任何包装（预留：本实现 conn 无包装，rawConn == conn）

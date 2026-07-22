@@ -15,7 +15,7 @@ import (
 // （而非静默丢弃）。
 //
 // Phase 0 因无 handle 无法移植本测试；Phase 1 补回。从 nattraversal
-// cmd/signal/relay_timeout_test.go 移植，适配 p2puch 的 token 配对协议（无 JOIN/room）。
+// cmd/signal/relay_timeout_test.go 移植，适配 p2punch 的 token 配对协议（无 JOIN/room）。
 //
 // 测试意图（规则 6）：pending 超时时 client 必须收到明确的 ERROR 告知原因，不能只看到
 // EOF —— 否则运维无法区分"对端没来"与"server 挂了/网络断了"。业务逻辑（超时发 ERROR）
@@ -32,8 +32,8 @@ func TestRelay_PendingTimeoutSendsError(t *testing.T) {
 	}
 	defer ln.Close()
 
-	// p2puch 无 server struct（spec §5.1）：直接构造 RelayManager + 起 listener +
-	// accept→go handle，与 main() 的串联方式一致。
+	// p2punch 无 server struct（spec §5.1）：直接构造 RelayManager + 起 listener +
+	// accept→go handle，与 main() 的串联方式一致（含 Add 在 go 之前的 WaitGroup 契约）。
 	m := NewRelayManager(10, 10)
 	var handleWG sync.WaitGroup
 	go func() {
@@ -42,6 +42,7 @@ func TestRelay_PendingTimeoutSendsError(t *testing.T) {
 			if err != nil {
 				return
 			}
+			handleWG.Add(1) // 与 main() 一致：Add 必须在 go handle 之前
 			go handle(conn, m, &handleWG)
 		}
 	}()
