@@ -23,6 +23,45 @@ go build ./... && go test ./...    # 仅 Go 编译 + 测试
 
 双击 `desktop.exe`，两端输入**相同 Room**，Connect。
 
+## CLI daemon（Linux/ARM 盒子）
+
+桌面版（wails）不便部署到无桌面环境。`cmd/cli/` 提供纯终端 daemon：
+- HTTP REST + SSE 推送
+- 嵌入式 Web UI（复用桌面 Svelte，适配 REST/SSE）
+
+### 构建
+
+```bash
+# 交叉编译（需 Linux/macOS + Go + Node.js）
+bash docs/build-cli.sh
+# 产物：build/p2punchd_linux_{arm64,amd64,arm}
+
+# 本机构建（先构建前端嵌入）
+( cd cmd/cli/frontend && npm install && npm run build )
+go build -o p2punchd ./cmd/cli
+```
+
+### 部署
+
+```bash
+# ARM 盒子（如树莓派）
+scp build/p2punchd_linux_arm64 pi@raspi.local:/usr/local/bin/p2punchd
+scp docs/p2punchd.service root@raspi.local:/etc/systemd/system/p2punchd.service
+ssh pi@raspi.local 'sudo systemctl daemon-reload && sudo systemctl enable --now p2punchd'
+```
+
+配置文件：`/etc/p2punch/cli.json`（首次启动若无，用 REST POST /api/config 写入）。
+
+### REST API 概览
+
+`GET /api/health` · `GET /api/status` · `GET/POST /api/config`
+`POST /api/connect` · `POST /api/disconnect` · `GET /api/events` (SSE)
+`GET/POST/PUT/DELETE /api/tunnels` · `POST /api/message` · `POST /api/speedtest` · `POST /api/sendfile`
+
+完整 OpenAPI/字段：见 `docs/superpowers/specs/2026-07-22-p2punch-cli-design.md`。
+
+⚠️ **安全**：daemon 监听 `0.0.0.0:port` **无认证**。仅限可信内网（盒子在 NAT 后）。公网暴露需前置认证网关（nginx + token）。
+
 - Room 首次启动**自动填硬件 ID 派生值**（本机稳定标识），也可手输或点 🎲 生成
 - ⚠️ 两端默认 Room **不同**（各自硬件 ID 派生），需协调一致：一方把 Room 告知对方，对方输入覆盖
 - Room 长度 8~32 字符（仅字母数字、`-`、`_`），避免多用户撞 Room 串扰
