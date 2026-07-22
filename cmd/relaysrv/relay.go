@@ -195,11 +195,12 @@ func (m *RelayManager) CancelRelay(token string, conn net.Conn) {
 }
 
 // RelayStats 是 RelayManager 的监控快照。
+// JSON tag 供 admin /stats HTTP API（snake_case，与 nattraversal admin API 约定一致）。
 type RelayStats struct {
-	Active        int
-	Pending       int
-	TotalSessions uint64 // 累计配对过的 session 数
-	TotalBytes    uint64 // 累计中转字节
+	Active        int    `json:"active"`
+	Pending       int    `json:"pending"`
+	TotalSessions uint64 `json:"total_sessions"` // 累计配对过的 session 数
+	TotalBytes    uint64 `json:"total_bytes"`    // 累计中转字节
 }
 
 // Snapshot 返回当前监控数据。
