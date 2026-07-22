@@ -7,7 +7,8 @@ func TestParseModes_Default(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 5 || got[0] != "lan" || got[1] != "tcp-v6" || got[4] != "tcp-v4" {
+	// tcp-v4 不在默认链（国内 <10% 成功率 + TCP SYN 爆破致网络瘫痪），可手选
+	if len(got) != 4 || got[0] != "lan" || got[1] != "tcp-v6" || got[2] != "udp-v6" || got[3] != "udp-v4" {
 		t.Fatalf("default chain wrong: %v", got)
 	}
 }

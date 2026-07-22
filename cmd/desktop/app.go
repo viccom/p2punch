@@ -75,6 +75,9 @@ func (a *App) emitStatus() { a.emit(evtStatusChanged, a.Status()) }
 
 // Connect 校验 mode 链并把连接流程交给 runConnection（重连循环）。
 func (a *App) Connect(opts ConnectOpts) error {
+	if err := validateRoom(opts.Room); err != nil {
+		return err
+	}
 	modeList, err := engine.ParseModes(opts.Modes)
 	if err != nil {
 		return fmt.Errorf("invalid modes: %w", err)

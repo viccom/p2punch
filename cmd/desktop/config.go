@@ -90,15 +90,18 @@ func configPath() (string, error) {
 func (a *App) LoadConfig() Config {
 	p, err := configPath()
 	if err != nil {
-		return Config{}
+		return Config{Room: defaultRoom()}
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return Config{}
+		return Config{Room: defaultRoom()} // 无配置文件（首次启动）→ 硬件ID派生默认 room
 	}
 	var c Config
 	if json.Unmarshal(b, &c) != nil {
-		return Config{}
+		return Config{Room: defaultRoom()}
+	}
+	if c.Room == "" {
+		c.Room = defaultRoom() // 配置存在但 room 空 → 默认（仅此路径 exec reg query，正常路径不触发）
 	}
 	return c
 }

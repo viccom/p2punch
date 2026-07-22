@@ -34,7 +34,16 @@
   }
 
   async function doConnect() {
-    err = ''; busy = true
+    err = ''
+    if (room.length < 8 || room.length > 32) {
+      err = `room 需 8-32 字符（当前 ${room.length}）`
+      return
+    }
+    if (!/^[a-zA-Z0-9_-]+$/.test(room)) {
+      err = 'room 仅允许字母数字、-、_'
+      return
+    }
+    busy = true
     try {
       await connect({ room, modes, stun, mqttBrokers, listenPort: 0 })
       await saveConnectConfig({ room, modes, stun, mqttBrokers, listenPort: 0 })
@@ -67,12 +76,12 @@
   <div class="form-group">
     <label>Room</label>
     <div class="input-row">
-      <input bind:value={room} placeholder="myroom">
+      <input bind:value={room} placeholder="8-32位字母数字">
       <button class="btn btn-sm" type="button" on:click={randomRoom} title="生成 16 位随机房间号">🎲 生成</button>
     </div>
   </div>
   <div class="form-group" style="margin-top:12px">
-    <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4,tcp-v4）</label>
+    <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4）</label>
     <div class="mode-chips">
       {#each MODE_LIST as m}
         <button type="button" class="mode-chip" class:active={selected.has(m)} on:click={() => toggleMode(m)}>{m}</button>

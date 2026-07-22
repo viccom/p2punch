@@ -1624,12 +1624,19 @@ func CreateUDPConnFromAddr(laddr, raddr net.Addr, forcelyBind bool) (net.Conn, e
 		return d.Dial("udp", ra.String())
 	}
 
-	// 使用 net.DialUDP 绑定本地地址并连接远程地址
-	conn, err := net.DialUDP("udp", la, ra)
-	if err != nil {
-		return nil, fmt.Errorf("DialUDP failed: %w", err)
+	// Windows: 打洞 socket Close 后端口释放有延迟，DialUDP 绑同端口偶发 bind 失败
+	// (10048 端口占用；若加 SO_REUSEADDR 则变 10013 权限)。重试等待端口释放。
+	// Linux close 立释，第一次即成功，重试不触发。
+	var conn *net.UDPConn
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		conn, err = net.DialUDP("udp", la, ra)
+		if err == nil {
+			return conn, nil
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	return conn, nil
+	return nil, fmt.Errorf("DialUDP failed: %w", err)
 }
 
 func Mqtt_P2P_Round_Sync(ctx context.Context, sessionUid string, sessCtx *P2PSessionContext, isClient bool, round int, timeout time.Duration, logWriter io.Writer) error {

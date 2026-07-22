@@ -22,10 +22,13 @@ const (
 
 // DefaultModes is the try-order when -modes is omitted:
 //
-//	lan → tcp-v6 → udp-v6 → udp-v4 → tcp-v4
+//	lan → tcp-v6 → udp-v6 → udp-v4
+//
+// tcp-v4 不在默认链：国内成功率 <10%，且其 TCP SYN 随机端口爆破（600×3）易触发
+// 运营商/路由器端口扫描检测致本地网络瘫痪。需要时可手选（AllModes 仍含 tcp-v4）。
 //
 // 所有 mode 打洞后统一经 secureUpgrade（DTLS+KCP for UDP / TLS for TCP）+ yamux。
-var DefaultModes = []string{"lan", "tcp-v6", "udp-v6", "udp-v4", "tcp-v4"}
+var DefaultModes = []string{"lan", "tcp-v6", "udp-v6", "udp-v4"}
 
 // AllModes is the set of valid mode names. Note: no relay — p2punch is pure P2P.
 var AllModes = map[string]bool{
