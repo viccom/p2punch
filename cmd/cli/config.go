@@ -107,3 +107,15 @@ func SaveConfig(path string, c Config) error {
 	}
 	return os.Rename(tmp, path)
 }
+
+// ConnectOpts 把 Config 的连接字段投影为 REST Connect 参数（AutoConnect 直接用）。
+// tunnelConfigs 不在此处——它是配置项，不是连接参数；重连自愈在 tryConnect 内自取。
+func (c Config) ConnectOpts() ConnectOpts {
+	return ConnectOpts{
+		Room:        c.Room,
+		Modes:       c.Modes,
+		STUN:        c.STUN,
+		MQTTBrokers: c.MQTTBrokers,
+		ListenPort:  c.ListenPort,
+	}
+}

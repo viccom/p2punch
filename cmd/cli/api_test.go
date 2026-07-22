@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"p2punch/internal/session"
+	"p2punch/internal/tunnel"
 )
 
 // newTestDaemon 构造一个用于 API 测试的 Daemon：configPath 指向临时目录，hub 已初始化。
@@ -518,5 +522,74 @@ func TestNewDaemonLoadsTunnelsFromConfig(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("via HTTP len = %d, want %d", len(got), len(want))
+	}
+}
+
+// ---- Phase 5: 文件名前缀修复 ----
+
+// captureSession 最小 session.Session 实现：SendFile 抓 path 让测试断言。
+// 其他方法 panic 占位——本测试只走 SendFile 路径。
+type captureSession struct {
+	lastSendFilePath string
+	done             chan struct{}
+}
+
+func (c *captureSession) Transport() string { return "test" }
+func (c *captureSession) SendText(string) error {
+	return nil
+}
+func (c *captureSession) OnMessage(func(string)) {}
+func (c *captureSession) SendFile(path string) (session.FileTransferResult, error) {
+	c.lastSendFilePath = path
+	return session.FileTransferResult{Path: path, FileName: filepath.Base(path)}, nil
+}
+func (c *captureSession) OnFileReceived(func(session.FileTransferResult)) {}
+func (c *captureSession) RunSpeedtest(int) (session.SpeedtestResult, error) {
+	return session.SpeedtestResult{}, nil
+}
+func (c *captureSession) OnSpeedtestReceived(func(session.SpeedtestResult)) {}
+func (c *captureSession) CreateTunnel(tunnel.Params) (session.TunnelInfo, error) {
+	return session.TunnelInfo{}, nil
+}
+func (c *captureSession) CloseTunnel(uint32) error { return nil }
+func (c *captureSession) ListTunnels() []session.TunnelInfo {
+	return nil
+}
+func (c *captureSession) Run(context.Context) error {
+	<-c.done
+	return nil
+}
+func (c *captureSession) Close() error  { return nil }
+func (c *captureSession) Done() <-chan struct{} { return c.done }
+
+// TestHandleSendFileFilename: 浏览器上传 hdr.Filename="report.pdf" 时，session.SendFile
+// 收到的 tmpPath 应当以 report.pdf 结尾（不是 p2punch-up-<random>-report.pdf）。
+//
+// 前缀修复点：os.CreateTemp 前缀从 "p2punch-up-*-" 改为 "*-"。文件名直达对端，
+// 不被前缀污染；os.CreateTemp 自带随机串保证唯一性。
+func TestHandleSendFileFilename(t *testing.T) {
+	d := newTestDaemon(t)
+	cs := &captureSession{done: make(chan struct{})}
+	d.sess = cs
+
+	body, ct := buildMultipart(t, "report.pdf", "PDF payload")
+	req := httptest.NewRequest(http.MethodPost, "/api/sendfile", body)
+	req.Header.Set("Content-Type", ct)
+	rec := httptest.NewRecorder()
+	mux := http.NewServeMux()
+	d.registerAPI(mux)
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != 200 {
+		t.Fatalf("sendfile: code = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if cs.lastSendFilePath == "" {
+		t.Fatal("SendFile not called")
+	}
+	if !strings.HasSuffix(cs.lastSendFilePath, "report.pdf") {
+		t.Errorf("tmp path should end with report.pdf, got %q", cs.lastSendFilePath)
+	}
+	if strings.Contains(cs.lastSendFilePath, "p2punch-up-") {
+		t.Errorf("tmp path must not contain legacy prefix p2punch-up-, got %q", cs.lastSendFilePath)
 	}
 }

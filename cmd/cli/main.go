@@ -20,6 +20,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("daemon: %v", err)
 	}
+	d.AutoConnect()
 	d.ServeHTTP()
 
 	sig := make(chan os.Signal, 1)

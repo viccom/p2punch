@@ -396,7 +396,7 @@ func (d *Daemon) handleSendFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	tmp, err := os.CreateTemp("", "p2punch-up-*-"+filepath.Base(hdr.Filename))
+	tmp, err := os.CreateTemp("", "*-"+filepath.Base(hdr.Filename))
 	if err != nil {
 		writeJSON(w, err.Error(), http.StatusInternalServerError)
 		return

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sync"
 
+	"p2punch/internal/engine"
 	"p2punch/internal/session"
 )
 
@@ -78,8 +79,47 @@ func (d *Daemon) ServeHTTP() {
 	}()
 }
 
-// Shutdown 优雅退出。Phase 1 占位；Phase 2 实现：断开当前连接 + 关 HTTP server。
-func (d *Daemon) Shutdown() {}
+// AutoConnect 在 HTTP 起来前用持久化配置启动重连循环。Room 为空 → 等 POST /api/connect
+// 显式触发；为非空 → 解析 modes（空串走默认链）+ loopID++ + 起 runConnection。
+//
+// 开机自连语义：systemd Wants=network-online.target 后启动，Room 已写入配置文件，
+// 不需人工干预即可加入房间。空 room 的盒子（如首次启动）静默等待 API 调 connect。
+func (d *Daemon) AutoConnect() {
+	if d.cfg.Room == "" {
+		log.Printf("no room configured, waiting for POST /api/connect")
+		return
+	}
+	modeList, _ := engine.ParseModes(d.cfg.Modes) // 空 = 默认链（ParseModes 内部填）
+	d.mu.Lock()
+	d.loopID++
+	id := d.loopID
+	d.mu.Unlock()
+	log.Printf("auto-connect: room=%q modes=%q", d.cfg.Room, d.cfg.Modes)
+	go d.runConnection(d.cfg.ConnectOpts(), modeList, id)
+}
+
+// Shutdown 优雅退出（SIGTERM 后 main 调）。取消连接 ctx → 关 session → 等收尾。
+//
+// 状态转移：把 sess/cancelFn 摘出、stopping=true 让重连循环自退；保留 HTTP server
+// 不强杀（daemon 进程由 systemd 管理，重启时自然退出即可）。
+func (d *Daemon) Shutdown() {
+	d.mu.Lock()
+	cancel := d.cancelFn
+	sess := d.sess
+	d.sess = nil
+	d.cancelFn = nil
+	d.stopping = true
+	d.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if sess != nil {
+		_ = sess.Close()
+		<-sess.Done()
+	}
+	log.Printf("p2punchd shut down")
+}
 
 // writeJSON 统一 JSON 响应。
 func writeJSON(w http.ResponseWriter, v any, status int) {
