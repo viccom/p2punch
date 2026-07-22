@@ -593,3 +593,75 @@ func TestHandleSendFileFilename(t *testing.T) {
 		t.Errorf("tmp path must not contain legacy prefix p2punch-up-, got %q", cs.lastSendFilePath)
 	}
 }
+
+// ---- Phase 5 回归：AutoConnect / Shutdown ----
+
+// TestAutoConnectNoRoom: room 空 → AutoConnect 直接 return，不启 runConnection goroutine
+// （loopID 保持 0）。覆盖"首次启动未配 room，等 POST /api/connect"分支。
+func TestAutoConnectNoRoom(t *testing.T) {
+	d := newTestDaemon(t)
+	d.cfg.Room = "" // newTestDaemon 默认填了 testroom123，这里清空
+	d.AutoConnect()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.loopID != 0 {
+		t.Errorf("loopID = %d, want 0 (no goroutine started when room empty)", d.loopID)
+	}
+}
+
+// TestAutoConnectWithRoom: room 非空 → AutoConnect 增 loopID 并启 runConnection goroutine。
+// 预设 stopping=true 让 goroutine 首个 isStopping 检查即退出，避免真打洞。
+func TestAutoConnectWithRoom(t *testing.T) {
+	d := newTestDaemon(t)
+	d.cfg.Room = "testroom12345"
+	d.stopping = true // 让启的 goroutine 立即退出，不触发真实网络打洞
+	d.AutoConnect()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.loopID != 1 {
+		t.Errorf("loopID = %d, want 1 (AutoConnect should increment + start goroutine)", d.loopID)
+	}
+}
+
+// TestShutdownNilSession: cancel/sess 都 nil → Shutdown 不 panic，仅置 stopping=true。
+// 覆盖"daemon 未连接时收到 SIGTERM"路径。
+func TestShutdownNilSession(t *testing.T) {
+	d := newTestDaemon(t) // sess/cancelFn 均零值 nil
+	d.Shutdown()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.stopping {
+		t.Error("stopping should be true after Shutdown")
+	}
+	if d.sess != nil {
+		t.Error("sess should remain nil")
+	}
+}
+
+// TestShutdownWithSession: 已连接 → Shutdown 摘出 sess/cancelFn、置 stopping=true、
+// 调 sess.Close 并等 <-sess.Done() 返回。captureSession.done 预先 close 防 <-Done() 阻塞。
+func TestShutdownWithSession(t *testing.T) {
+	d := newTestDaemon(t)
+	cs := &captureSession{done: make(chan struct{})}
+	_, cancel := context.WithCancel(context.Background())
+	d.mu.Lock()
+	d.sess = cs
+	d.cancelFn = cancel
+	d.state = "connected"
+	d.mu.Unlock()
+
+	close(cs.done) // 让 Shutdown 的 <-sess.Done() 立即返回，不阻塞测试
+	d.Shutdown()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sess != nil {
+		t.Error("sess should be cleared after Shutdown")
+	}
+	if d.cancelFn != nil {
+		t.Error("cancelFn should be cleared after Shutdown")
+	}
+	if !d.stopping {
+		t.Error("stopping should be true after Shutdown")
+	}
+}

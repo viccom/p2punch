@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -386,6 +387,12 @@ func (d *Daemon) handleSendFile(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<30)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		// 超过 1GiB 上限 → 413 Payload Too Large（而非笼统 400）。
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, "file too large (max 1GiB)", http.StatusRequestEntityTooLarge)
+			return
+		}
 		writeJSON(w, err.Error(), http.StatusBadRequest)
 		return
 	}
