@@ -5,6 +5,7 @@ cmd/desktop/build/bin/
 
 # frontend generated (wails build / npm)
 cmd/desktop/frontend/node_modules/
+cmd/cli/frontend/node_modules/
 cmd/desktop/frontend/package-lock.json
 cmd/desktop/frontend/package.json.md5
 cmd/desktop/frontend/wailsjs/
