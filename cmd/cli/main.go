@@ -10,7 +10,7 @@ import (
 )
 
 func main() {
-	api := flag.String("api", ":8080", "HTTP API 监听地址")
+	api := flag.String("api", ":45580", "HTTP API 监听地址")
 	configPath := flag.String("config", defaultConfigPath(), "配置文件路径")
 	room := flag.String("room", "", "覆盖配置 room")
 	modes := flag.String("modes", "", "覆盖配置 modes（逗号分隔）")
