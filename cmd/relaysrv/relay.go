@@ -49,8 +49,8 @@ type relaySession struct {
 	id        string
 	a, b      net.Conn
 	createdAt time.Time
-	bytesA2B  uint64 // atomic
-	bytesB2A  uint64 // atomic
+	bytesA2B  atomic.Uint64 // 32 位平台 8 字节对齐保证（防 unaligned atomic panic）
+	bytesB2A  atomic.Uint64
 }
 
 func (s *relaySession) run(m *RelayManager) {
@@ -62,8 +62,8 @@ func (s *relaySession) run(m *RelayManager) {
 	go func() { defer wg.Done(); s.copy(s.a, s.b, &s.bytesB2A, "b→a") }()
 	wg.Wait()
 
-	total := atomic.LoadUint64(&s.bytesA2B) + atomic.LoadUint64(&s.bytesB2A)
-	atomic.AddUint64(&m.totalBytes, total)
+	total := s.bytesA2B.Load() + s.bytesB2A.Load()
+	m.totalBytes.Add(total)
 
 	m.mu.Lock()
 	delete(m.active, s.id)
@@ -71,8 +71,8 @@ func (s *relaySession) run(m *RelayManager) {
 
 	log.Printf("[%s] closed (a→b=%s, b→a=%s, total=%s, duration=%v)",
 		s.id,
-		humanBytes(atomic.LoadUint64(&s.bytesA2B)),
-		humanBytes(atomic.LoadUint64(&s.bytesB2A)),
+		humanBytes(s.bytesA2B.Load()),
+		humanBytes(s.bytesB2A.Load()),
 		humanBytes(total),
 		time.Since(s.createdAt).Round(time.Second))
 }
@@ -80,7 +80,7 @@ func (s *relaySession) run(m *RelayManager) {
 // copy 是单向 io.CopyBuffer，结束后关闭两端 conn。
 // 关闭对端是为了让另一方向的 copy 也能立即从 read 退出（避免半开）。
 // 关闭 src 是为了让另一方向的 copy（它把 src 当 dst）也能立即从 write 退出。
-func (s *relaySession) copy(dst, src net.Conn, counter *uint64, direction string) {
+func (s *relaySession) copy(dst, src net.Conn, counter *atomic.Uint64, direction string) {
 	bufPtr := relayBufPool.Get().(*[]byte)
 	defer relayBufPool.Put(bufPtr)
 	buf := *bufPtr
@@ -90,7 +90,7 @@ func (s *relaySession) copy(dst, src net.Conn, counter *uint64, direction string
 	// err≠nil: 读/写错误（如 reset by peer / broken pipe = src 端 TCP 被网络 RST/切断）。
 	// 先打印结束的方向 = 先断的源端，是定位 relay 透传 8-10s 断连源端的关键证据。
 	log.Printf("[%s] copy %s ended: bytes=%d err=%v", s.id, direction, n, err)
-	atomic.AddUint64(counter, uint64(n))
+	counter.Add(uint64(n))
 	dst.Close()
 	src.Close()
 }
@@ -100,13 +100,13 @@ type RelayManager struct {
 	mu          sync.Mutex
 	pending     map[string]*relayPending // token → 第一端
 	active      map[string]*relaySession
-	nextID      uint64
+	nextID      atomic.Uint64
 	maxSessions int
 	maxPending  int
 
-	// 累计监控计数（atomic）
-	totalSessions uint64
-	totalBytes    uint64
+	// 累计监控计数（atomic.Uint64：32 位平台 8 字节对齐保证）
+	totalSessions atomic.Uint64
+	totalBytes    atomic.Uint64
 }
 
 type relayPending struct {
@@ -166,8 +166,8 @@ func (m *RelayManager) RequestRelay(token string, conn net.Conn) (bool, chan str
 	// 锁内只更新数据结构 + 准备 io.Copy 任务，不做 I/O。
 	delete(m.pending, token)
 
-	sid := atomic.AddUint64(&m.nextID, 1)
-	atomic.AddUint64(&m.totalSessions, 1)
+	sid := m.nextID.Add(1)
+	m.totalSessions.Add(1)
 	sess := &relaySession{
 		id:        fmt.Sprintf("relay-%d", sid),
 		a:         peer.conn,
@@ -214,8 +214,8 @@ func (m *RelayManager) Snapshot() RelayStats {
 	return RelayStats{
 		Active:        len(m.active),
 		Pending:       len(m.pending),
-		TotalSessions: atomic.LoadUint64(&m.totalSessions),
-		TotalBytes:    atomic.LoadUint64(&m.totalBytes),
+		TotalSessions: m.totalSessions.Load(),
+		TotalBytes:    m.totalBytes.Load(),
 	}
 }
 

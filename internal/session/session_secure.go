@@ -385,13 +385,13 @@ func (s *secureSession) Close() error {
 func (s *secureSession) Done() <-chan struct{} { return s.done }
 
 // tunnelInfoFromTunnel copies the public fields of a *tunnel.Tunnel into a
-// lock-free TunnelInfo. Stats read with atomic.LoadUint64 (written via
-// atomic.AddUint64 in tunnel.addIn/addOut).
+// lock-free TunnelInfo. Stats 经 atomic.Uint64.Load 读取（addIn/addOut 用 .Add 写）——
+// atomic.Uint64 保证 32 位平台 8 字节对齐，避免 unaligned atomic panic。
 func tunnelInfoFromTunnel(t *tunnel.Tunnel) TunnelInfo {
 	return TunnelInfo{
 		ID: t.ID, Label: t.StringID(), Protocol: t.Params.Protocol,
 		LocalPort: t.Params.LocalPort, TargetHost: t.Params.TargetHost, TargetPort: t.Params.TargetPort,
-		BytesIn:  atomic.LoadUint64(&t.Stats.BytesIn),
-		BytesOut: atomic.LoadUint64(&t.Stats.BytesOut),
+		BytesIn:  t.Stats.BytesIn.Load(),
+		BytesOut: t.Stats.BytesOut.Load(),
 	}
 }

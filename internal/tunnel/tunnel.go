@@ -29,9 +29,14 @@ type Params struct {
 }
 
 // Stats holds accumulated tunnel statistics.
+//
+// BytesIn/BytesOut 用 atomic.Uint64 而非裸 uint64：32 位平台（arm/386）的 64 位原子操作
+// 要求 8 字节对齐，而 Stats 作为 Tunnel 的非首字段（前面有 ID/Params），裸 uint64 在 32 位
+// 只 4 字节对齐，触发 "unaligned 64-bit atomic operation" panic（OpenWrt armv7 实测崩于
+// ListTunnels/CreateTunnel 读 Stats）。atomic.Uint64 类型在所有平台自带 8 字节对齐保证。
 type Stats struct {
-	BytesIn  uint64
-	BytesOut uint64
+	BytesIn  atomic.Uint64
+	BytesOut atomic.Uint64
 }
 
 // Status is a tunnel's lifecycle state.
@@ -57,8 +62,8 @@ type Tunnel struct {
 	activeConns []io.Closer // 活跃数据 conn（st/local/remote），stop 关闭以中断转发（C3）
 }
 
-func (t *Tunnel) addIn(n uint64)  { atomic.AddUint64(&t.Stats.BytesIn, n) }
-func (t *Tunnel) addOut(n uint64) { atomic.AddUint64(&t.Stats.BytesOut, n) }
+func (t *Tunnel) addIn(n uint64)  { t.Stats.BytesIn.Add(n) }
+func (t *Tunnel) addOut(n uint64) { t.Stats.BytesOut.Add(n) }
 
 func (t *Tunnel) setStatus(s Status) {
 	t.mu.Lock()
