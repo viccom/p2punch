@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"p2punch/internal/crypto"
+	"p2punch/internal/easyp2p"
 	"p2punch/internal/session"
 )
 
@@ -38,15 +39,47 @@ var AllModes = map[string]bool{
 }
 
 // Deps holds mode-function dependencies.
+//
+// 注意：STUN/MQTT 服务器列表不在 Deps 里。easyp2p 的 Easy_P2P_MP 不接收服务器参数，
+// 内部直接读包级全局 easyp2p.STUNServers / MQTTBrokerServers。engine 经 SetServers() 在调
+// mode 前注入 effective 列表（用户偏好前置 + 默认兜底，去重）——这是唯一让前端填的服务器
+// 生效的路径（connection.go runConnection 调一次）。
 type Deps struct {
 	Room        string   // PSK for MQTT signaling + ECDHE context
 	Modes       []string // parsed mode chain
-	STUNServers []string // custom STUN list (empty = easyp2p defaults)
-	MQTTBrokers []string // custom MQTT broker list (empty = easyp2p defaults)
 	RelayServer string   // v4-relay mode 用：relaysrv TCP 地址（host:port）；空=不启用，ModeV4Relay 返 err
 	ListenPort  int      // 0 = random
 	Verbose     bool
 	OnModeLog   func(string) // 可选：mode/secure 进度日志按行转发（桌面 UI modeLog 事件）；nil = 丢弃
+}
+
+// DefaultSTUNServers 返回 easyp2p 内置 STUN 列表（供前端展示 + connection.go 合并兜底）。
+// 同步自 internal/easyp2p/stun.go 的 STUNServers。
+func DefaultSTUNServers() []string {
+	s := make([]string, len(easyp2p.STUNServers))
+	copy(s, easyp2p.STUNServers)
+	return s
+}
+
+// DefaultMQTTBrokers 返回 easyp2p 内置 MQTT broker 列表。
+// 同步自 internal/easyp2p/p2p.go 的 MQTTBrokerServers。
+func DefaultMQTTBrokers() []string {
+	s := make([]string, len(easyp2p.MQTTBrokerServers))
+	copy(s, easyp2p.MQTTBrokerServers)
+	return s
+}
+
+// SetServers 把 effective STUN/MQTT 列表注入 easyp2p 包级全局。
+// easyp2p.Easy_P2P_MP 内部读全局 STUNServers/MQTTBrokerServers（不接收参数），故这是让
+// 前端填的服务器真正生效的唯一入口。非空才覆盖 easyp2p 内置默认；空则保留默认。
+// 单连接场景（cli/desktop 同时只有一个 runConnection）无并发。
+func SetServers(stun, mqtt []string) {
+	if len(stun) > 0 {
+		easyp2p.STUNServers = stun
+	}
+	if len(mqtt) > 0 {
+		easyp2p.MQTTBrokerServers = mqtt
+	}
 }
 
 // ModeFunc establishes a P2P connection using one strategy. Returns a

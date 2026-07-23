@@ -16,11 +16,15 @@ import (
 // runConnection 是重连循环。逐 mode 尝试，成功进入 session.Run；
 // session 结束后延迟重试，直到 Disconnect 或被新 Connect 取代（loopID 不匹配）。
 func (a *App) runConnection(opts ConnectOpts, modeList []string, loopID uint64) {
+	// 注入 effective 服务器列表到 easyp2p 包级全局（Easy_P2P_MP 内部读全局，不接收参数）。
+	// 用户偏好（opts.STUN/MQTTBrokers）前置 + 默认兜底，去重——让前端填的服务器真正生效。
+	engine.SetServers(
+		mergeServers(parseCommaList(opts.STUN), engine.DefaultSTUNServers()),
+		mergeServers(parseCommaList(opts.MQTTBrokers), engine.DefaultMQTTBrokers()),
+	)
 	deps := engine.Deps{
 		Room:        opts.Room,
 		Modes:       modeList,
-		STUNServers: parseCommaList(opts.STUN),
-		MQTTBrokers: parseCommaList(opts.MQTTBrokers),
 		RelayServer: opts.RelayServer,
 		ListenPort:  opts.ListenPort,
 		Verbose:     true,
@@ -238,6 +242,32 @@ func parseCommaList(s string) []string {
 		if x = strings.TrimSpace(x); x != "" {
 			out = append(out, x)
 		}
+	}
+	return out
+}
+
+// mergeServers 把用户偏好服务器前置追加到默认列表后，去重（保持用户项顺序在前）。
+// 空 custom → 只返回 defaults（拷贝避免外部修改）；空 defaults → 只返回 custom。
+// 两端都空时返 nil（避免传空 slice 让 easyp2p 走空集分支出错）。
+func mergeServers(custom, defaults []string) []string {
+	if len(custom) == 0 && len(defaults) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(custom)+len(defaults))
+	out := make([]string, 0, len(custom)+len(defaults))
+	for _, s := range custom {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	for _, s := range defaults {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
 	}
 	return out
 }

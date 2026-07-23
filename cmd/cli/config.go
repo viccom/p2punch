@@ -7,11 +7,13 @@ import (
 )
 
 // ConnectOpts 是 REST 调 Connect 时的参数（对应 engine.Deps）。
+// STUN / MQTTBrokers 字段语义：「用户偏好服务器」，运行时与 easyp2p 默认列表合并去重——
+// 自定义项前置作为优先尝试节点，默认列表当兜底。空 = 仅用默认。
 type ConnectOpts struct {
 	Room        string `json:"room"`
 	Modes       string `json:"modes"`       // 逗号分隔，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4,tcp-v4
-	STUN        string `json:"stun"`        // 逗号分隔，空 = easyp2p 默认 STUN 列表
-	MQTTBrokers string `json:"mqttBrokers"` // 逗号分隔，空 = easyp2p 默认 MQTT broker 列表
+	STUN        string `json:"stun"`        // 逗号分隔用户偏好 STUN；空 = 仅用 easyp2p 默认
+	MQTTBrokers string `json:"mqttBrokers"` // 逗号分隔用户偏好 broker；空 = 仅用默认
 	RelayServer string `json:"relayServer"` // v4-relay mode 用：relaysrv TCP 地址（host:port）；空=不启用
 	ListenPort  int    `json:"listenPort"`
 }
