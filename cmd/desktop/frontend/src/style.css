@@ -58,12 +58,18 @@ td .path{font-size:11px;color:var(--muted);font-family:monospace;word-break:brea
 .mode-chip.active{background:var(--accent);border-color:var(--accent);color:#fff}
 tr:hover td{background:rgba(255,255,255,.02)}
 
-.chat-log{background:var(--bg);border-radius:var(--radius);padding:12px;height:300px;overflow-y:auto;font-size:13px;margin-bottom:12px;border:1px solid var(--border)}
-.chat-msg{margin-bottom:8px;line-height:1.5}
-.chat-msg .time{color:var(--muted);font-size:11px;margin-right:6px}
-.chat-msg .dir{font-weight:600;font-size:11px;margin-right:6px}
-.chat-msg .dir.in{color:var(--accent)}
-.chat-msg .dir.out{color:var(--green)}
+.chat-log{background:var(--bg);border-radius:var(--radius);padding:12px;height:300px;overflow-y:auto;font-size:13px;margin-bottom:12px;border:1px solid var(--border);display:flex;flex-direction:column;gap:10px}
+/* 微信式气泡：in(对方)=左白，out(自己)=右绿。dir 由消息方向决定，与 A/B 机器身份无关。 */
+.chat-row{display:flex}
+.chat-row.in{justify-content:flex-start}
+.chat-row.out{justify-content:flex-end}
+.bubble-wrap{display:flex;flex-direction:column;max-width:75%;gap:3px}
+.chat-row.in .bubble-wrap{align-items:flex-start}
+.chat-row.out .bubble-wrap{align-items:flex-end}
+.bubble{padding:7px 11px;border-radius:12px;line-height:1.5;word-break:break-word;white-space:pre-wrap}
+.chat-row.in .bubble{background:var(--surface);border:1px solid var(--border);color:var(--text);border-top-left-radius:4px}
+.chat-row.out .bubble{background:var(--green);color:#0f1117;border-top-right-radius:4px}
+.bubble-time{color:var(--muted);font-size:10px}
 
 .log-box{background:var(--bg);border-radius:var(--radius);padding:12px;height:160px;overflow-y:auto;font-size:12px;margin-top:12px;border:1px solid var(--border);font-family:monospace}
 .log-box .line{color:var(--muted);margin-bottom:2px}

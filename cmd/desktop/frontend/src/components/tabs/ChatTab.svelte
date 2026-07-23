@@ -20,10 +20,11 @@
   <h2>Chat</h2>
   <div class="chat-log">
     {#each $messages as m}
-      <div class="chat-msg">
-        <span class="time">{new Date(m.time).toLocaleTimeString()}</span>
-        <span class="dir {m.dir}">{m.dir === 'in' ? '◀' : '▶'}</span>
-        {m.text}
+      <div class="chat-row {m.dir}">
+        <div class="bubble-wrap">
+          <div class="bubble">{m.text}</div>
+          <div class="bubble-time">{new Date(m.time).toLocaleTimeString()}</div>
+        </div>
       </div>
     {/each}
   </div>
