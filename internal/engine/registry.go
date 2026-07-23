@@ -8,4 +8,5 @@ func init() {
 	Registry["udp-v6"] = ModeV6UDP
 	Registry["udp-v4"] = ModeV4UDP
 	Registry["tcp-v4"] = ModeV4TCP
+	Registry["v4-relay"] = ModeV4Relay
 }

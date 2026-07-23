@@ -30,9 +30,11 @@ const (
 // 所有 mode 打洞后统一经 secureUpgrade（DTLS+KCP for UDP / TLS for TCP）+ yamux。
 var DefaultModes = []string{"lan", "tcp-v6", "udp-v6", "udp-v4"}
 
-// AllModes is the set of valid mode names. Note: no relay — p2punch is pure P2P.
+// AllModes is the set of valid mode names. v4-relay 手选（不在 DefaultModes）：
+// 纯 P2P 优先，relay 仅在直连/打洞全失败时由用户显式启用（需 -relay 配置 relaysrv 地址）。
 var AllModes = map[string]bool{
 	"lan": true, "tcp-v6": true, "udp-v6": true, "udp-v4": true, "tcp-v4": true,
+	"v4-relay": true,
 }
 
 // Deps holds mode-function dependencies.
@@ -41,6 +43,7 @@ type Deps struct {
 	Modes       []string // parsed mode chain
 	STUNServers []string // custom STUN list (empty = easyp2p defaults)
 	MQTTBrokers []string // custom MQTT broker list (empty = easyp2p defaults)
+	RelayServer string   // v4-relay mode 用：relaysrv TCP 地址（host:port）；空=不启用，ModeV4Relay 返 err
 	ListenPort  int      // 0 = random
 	Verbose     bool
 	OnModeLog   func(string) // 可选：mode/secure 进度日志按行转发（桌面 UI modeLog 事件）；nil = 丢弃
@@ -60,9 +63,9 @@ var Registry = map[string]ModeFunc{}
 //	""             → DefaultModes
 //	"lan"          → [lan]
 //	"lan,udp-v4"   → [lan udp-v4]
+//	"v4-relay"     → [v4-relay]（手选；不在 DefaultModes，需配 -relay）
 //
-// Errors on unknown or duplicate mode names. "v4-relay" is rejected (p2punch
-// has no relay).
+// Errors on unknown or duplicate mode names. v4-relay 手选（不在 DefaultModes）。
 func ParseModes(s string) ([]string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -77,7 +80,7 @@ func ParseModes(s string) ([]string, error) {
 			continue
 		}
 		if !AllModes[p] {
-			return nil, fmt.Errorf("unknown mode %q (valid: lan, tcp-v6, udp-v6, udp-v4, tcp-v4)", p)
+			return nil, fmt.Errorf("unknown mode %q (valid: lan, tcp-v6, udp-v6, udp-v4, tcp-v4, v4-relay)", p)
 		}
 		if seen[p] {
 			return nil, fmt.Errorf("duplicate mode %q", p)
