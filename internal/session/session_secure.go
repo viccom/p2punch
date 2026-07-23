@@ -267,6 +267,15 @@ func (s *secureSession) Run(_ context.Context) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		// 首立即发一个 HB（不等 ticker 首 tick）：session 建立后对端 reader 在空等，
+		// 立即发首条 HB 让对端 OnRead + 刷新 ReadDeadline，避免空闲期被 idle timeout
+		// 误判断开（relay 透传场景实测 9-10s 断；原 ticker 首 tick 还要 HeartbeatFreq，
+		// 加上 ShouldBeat 严格 > 使首 HB 拖到 2×HeartbeatFreq）。
+		val := rand.Intn(900000) + 100000
+		s.writeMu.Lock()
+		fmt.Fprintf(s.mainStream, "HB:%d\n", val)
+		s.writeMu.Unlock()
+		s.ht.OnWrite()
 		ticker := time.NewTicker(HeartbeatFreq)
 		defer ticker.Stop()
 		for {
