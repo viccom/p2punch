@@ -34,4 +34,3 @@ export const sendFile = (file) => {
 // 桌面专属：浏览器不需要。
 export const selectFile = () => Promise.reject(new Error('use file input'))
 export const statPath = () => Promise.resolve({ exists: false })
-export const openTunnel = () => Promise.reject(new Error('not supported on daemon'))

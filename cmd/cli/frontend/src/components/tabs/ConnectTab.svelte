@@ -1,7 +1,9 @@
 <script>
+  import { get } from 'svelte/store'
   import { onMount } from 'svelte'
   import { modeLogs, status } from '../../lib/stores'
   import { connect, disconnect, loadConfig, saveConnectConfig } from '../../lib/api'
+  import { showToast } from '../../lib/toast'
 
   // 与 internal/engine/dep.go 的 DefaultModes / validModes 保持一致（顺序即默认链）
   // 与 internal/engine AllModes / DefaultModes 一致（前后端命名统一，无别名映射）
@@ -69,6 +71,17 @@
 
   // connecting/connected 期间显示 Disconnect（可随时中止，不再被卡在循环里）
   $: active = $status.state === 'connecting' || $status.state === 'connected'
+
+  function clearLogs() { modeLogs.set([]) }
+  async function copyLogs() {
+    // 浏览器为 http://localhost:8080（daemon），仍属 secure context，Clipboard API 可用。
+    // 用 toast 反馈结果（成功/失败），不污染表单 err 显示位。
+    const logs = get(modeLogs)
+    try {
+      await navigator.clipboard.writeText(logs.join('\n'))
+      showToast(`已复制 ${logs.length} 行日志`)
+    } catch (e) { showToast('复制失败: ' + e) }
+  }
 </script>
 
 <div class="card">
@@ -108,6 +121,13 @@
     {/if}
   </div>
   {#if err}<div class="msg err">{err}</div>{/if}
+  <div class="log-header">
+    <span class="log-title">日志 ({$modeLogs.length})</span>
+    <div class="log-actions">
+      <button class="btn btn-sm" type="button" on:click={copyLogs} disabled={!$modeLogs.length} title="复制全部日志到剪贴板">📋 复制</button>
+      <button class="btn btn-sm" type="button" on:click={clearLogs} disabled={!$modeLogs.length} title="清空日志">🗑 清空</button>
+    </div>
+  </div>
   <div class="log-box">
     {#each $modeLogs as line}<div class="line">{line}</div>{/each}
   </div>
