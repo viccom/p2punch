@@ -38,16 +38,19 @@ type Daemon struct {
 	persistMu  sync.Mutex         // 串行化配置读-改-写，防并发丢更新
 }
 
-// NewDaemon 构造 daemon：加载配置，用 room/modes 覆盖（flag > 配置文件）。
+// NewDaemon 构造 daemon：加载配置，用 room/modes/relay 覆盖（flag > 配置文件）。
 // 持久化的 tunnelConfigs 拷到运行时 tunnelCfgs，供 list/add/remove handler 与
 // 重连循环共享同一份内存；持久化重建是单一来源（文件 → 内存 → 文件）。
-func NewDaemon(api, configPath, roomOverride, modesOverride string) (*Daemon, error) {
+func NewDaemon(api, configPath, roomOverride, modesOverride, relayOverride string) (*Daemon, error) {
 	cfg := LoadConfig(configPath)
 	if roomOverride != "" {
 		cfg.Room = roomOverride
 	}
 	if modesOverride != "" {
 		cfg.Modes = modesOverride
+	}
+	if relayOverride != "" {
+		cfg.RelayServer = relayOverride
 	}
 	return &Daemon{
 		apiAddr:    api,

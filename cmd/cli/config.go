@@ -12,6 +12,7 @@ type ConnectOpts struct {
 	Modes       string `json:"modes"`       // 逗号分隔，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4,tcp-v4
 	STUN        string `json:"stun"`        // 逗号分隔，空 = easyp2p 默认 STUN 列表
 	MQTTBrokers string `json:"mqttBrokers"` // 逗号分隔，空 = easyp2p 默认 MQTT broker 列表
+	RelayServer string `json:"relayServer"` // v4-relay mode 用：relaysrv TCP 地址（host:port）；空=不启用
 	ListenPort  int    `json:"listenPort"`
 }
 
@@ -21,6 +22,7 @@ type Config struct {
 	Modes         string         `json:"modes"`
 	STUN          string         `json:"stun"`
 	MQTTBrokers   string         `json:"mqttBrokers"`
+	RelayServer   string         `json:"relayServer"`
 	ListenPort    int            `json:"listenPort"`
 	TunnelConfigs []TunnelConfig `json:"tunnelConfigs"`
 }
@@ -117,6 +119,7 @@ func (c Config) ConnectOpts() ConnectOpts {
 		Modes:       c.Modes,
 		STUN:        c.STUN,
 		MQTTBrokers: c.MQTTBrokers,
+		RelayServer: c.RelayServer,
 		ListenPort:  c.ListenPort,
 	}
 }

@@ -134,6 +134,7 @@ func (d *Daemon) handleConfig(w http.ResponseWriter, r *http.Request) {
 	cfg.Modes = opts.Modes
 	cfg.STUN = opts.STUN
 	cfg.MQTTBrokers = opts.MQTTBrokers
+	cfg.RelayServer = opts.RelayServer
 	cfg.ListenPort = opts.ListenPort
 	if err := SaveConfig(d.configPath, cfg); err != nil {
 		writeJSON(w, err.Error(), http.StatusInternalServerError)

@@ -20,9 +20,22 @@ func TestParseModes_Explicit(t *testing.T) {
 	}
 }
 
-func TestParseModes_RejectsRelay(t *testing.T) {
-	if _, err := ParseModes("v4-relay"); err == nil {
-		t.Fatal("expected error: p2punch has no relay")
+func TestParseModes_AllowsRelay(t *testing.T) {
+	got, err := ParseModes("v4-relay")
+	if err != nil {
+		t.Fatalf("v4-relay should be allowed: %v", err)
+	}
+	if len(got) != 1 || got[0] != "v4-relay" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDefaultModes_ExcludesRelay(t *testing.T) {
+	got, _ := ParseModes("")
+	for _, m := range got {
+		if m == "v4-relay" {
+			t.Fatal("default chain must not include v4-relay")
+		}
 	}
 }
 

@@ -60,7 +60,12 @@ func newSecureSession(ctx context.Context, out *Outcome, opts *sessionOpts) (Ses
 
 	// Open the main control stream synchronously so NewSession returns a
 	// fully-usable session. isClient Open / isServer Accept — 两端配对。
+	// 计时：mainStream 建立耗时用于排查 yamux keepalive(30s) 与 connected→断(9s) 的时序
+	// 矛盾——yamux session 在 secureUpgrade 时创建（keepalive 同时启动），若 AcceptStream
+	// 阻塞等对端 SYN 较久，connected 日志会晚于 session 创建，使 keepalive 首次 ping 落在
+	// connected 之后 ~9s。
 	var err error
+	msT0 := time.Now()
 	if s.isServer {
 		s.mainStream, err = s.mux.AcceptStream(s.ctx)
 	} else {
@@ -71,6 +76,7 @@ func newSecureSession(ctx context.Context, out *Outcome, opts *sessionOpts) (Ses
 		s.mux.Close()
 		return nil, fmt.Errorf("secure main stream: %w", err)
 	}
+	log.Printf("[session secure] main stream ready in %v (isServer=%v)", time.Since(msT0), s.isServer)
 	s.mainStream.SetReadDeadline(time.Now().Add(ReadTimeout))
 
 	s.tm = tunnel.NewManager(s.mux, func(msg string) {
@@ -258,8 +264,13 @@ func (s *secureSession) Run(_ context.Context) error {
 				log.Printf("[RECV] %s", line)
 			}
 		}
+		// 退出原因诊断：区分 EOF（对端/mux 关闭，scanner.Err()==nil）vs deadline/timeout
+		// vs 其他 error。relay 透传 9-10s 断连时 accept stream 报 context canceled / EOF
+		// 的根因在此：reader 先退出 → defer cancel → accept goroutine 被取消。
 		if e := scanner.Err(); e != nil {
-			log.Printf("[session secure] read: %v", e)
+			log.Printf("[session secure] main-stream reader exit: err=%v", e)
+		} else {
+			log.Printf("[session secure] main-stream reader exit: EOF (peer/mux closed)")
 		}
 	}()
 
@@ -267,6 +278,18 @@ func (s *secureSession) Run(_ context.Context) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		// 首立即发一个 HB（不等 ticker 首 tick）：session 建立后对端 reader 在空等，
+		// 立即发首条 HB 让对端 OnRead + 刷新 ReadDeadline，避免空闲期被 idle timeout
+		// 误判断开（relay 透传场景实测 9-10s 断；原 ticker 首 tick 还要 HeartbeatFreq，
+		// 加上 ShouldBeat 严格 > 使首 HB 拖到 2×HeartbeatFreq）。
+		val := rand.Intn(900000) + 100000
+		s.writeMu.Lock()
+		_, werr := fmt.Fprintf(s.mainStream, "HB:%d\n", val)
+		s.writeMu.Unlock()
+		if werr != nil {
+			log.Printf("[session secure] heartbeat(initial) write failed: %v", werr)
+		}
+		s.ht.OnWrite()
 		ticker := time.NewTicker(HeartbeatFreq)
 		defer ticker.Stop()
 		for {
@@ -277,8 +300,11 @@ func (s *secureSession) Run(_ context.Context) error {
 				if s.ht.ShouldBeat(HeartbeatFreq) {
 					val := rand.Intn(900000) + 100000
 					s.writeMu.Lock()
-					fmt.Fprintf(s.mainStream, "HB:%d\n", val)
+					_, werr := fmt.Fprintf(s.mainStream, "HB:%d\n", val)
 					s.writeMu.Unlock()
+					if werr != nil {
+						log.Printf("[session secure] heartbeat write failed: %v", werr)
+					}
 					s.ht.OnWrite()
 				}
 			}
@@ -342,6 +368,7 @@ func (s *secureSession) Run(_ context.Context) error {
 
 func (s *secureSession) Close() error {
 	s.closeOnce.Do(func() {
+		log.Printf("[session secure] Close: session shutting down")
 		s.closed.Store(true)
 		if s.cancel != nil {
 			s.cancel()

@@ -4,7 +4,7 @@ p2punch 是零基础设施的 P2P 桌面工具（wails v2 + Svelte 5）。fork g
 
 ## 项目概览
 
-两端 peer 经**公共 MQTT broker**（hivemq/emqx/mosquitto）交换地址 + **公共 STUN**（国内优先：miwifi/hitv/bilibili）发现 NAT 类型，NAT 感知打洞后 **secure 升级**（UDP=DTLS+KCP / TCP=TLS1.3 + yamux 多路复用），承载消息/文件/测速/隧道。**零自建服务器**（无 signal、无 relay、无自建 STUN）。
+两端 peer 经**公共 MQTT broker**（hivemq/emqx/mosquitto）交换地址 + **公共 STUN**（国内优先：miwifi/hitv/bilibili）发现 NAT 类型，NAT 感知打洞后 **secure 升级**（UDP=DTLS+KCP / TCP=TLS1.3 + yamux 多路复用），承载消息/文件/测速/隧道。**默认零自建服务器**（无 signal、无自建 STUN；公共 MQTT/STUN 即够）。对称 NAT 等硬穿透失败时，可**可选自部署 relaysrv** 作 v4-relay 兜底（见下）。
 
 ## 构建
 
@@ -16,11 +16,30 @@ go test ./...                    # 全测试
 go test -race ./...              # 并发安全
 ```
 
+### relaysrv（v4-relay 兜底服务器）
+
+```bash
+go build -o relaysrv ./cmd/relaysrv                  # 本机
+GOOS=linux GOARCH=amd64 go build -o relaysrv ./cmd/relaysrv   # 交叉编译 Linux
+```
+
+`relaysrv` 是独立二进制（`cmd/relaysrv/`，`package main`），部署在公网 VPS：
+接受两端 TCP，按 token（= HKDF(ECDHE sharedKey)）配对，`io.Copy` 双向透传。relay **零状态、不解密**——加密由两端 TLS PSK 端到端完成，relay 仅看密文。flag：
+
+| flag | 默认 | 用途 |
+|------|------|------|
+| `-relay` | `:9999` | relay TCP 监听地址（两端连这里配对） |
+| `-stun` | 空 | 内嵌 STUN UDP 响应器地址（空=关，如 `:3478`） |
+| `-admin` | 空 | admin HTTP（`/health`+`/stats`）地址（空=关，建议 `127.0.0.1:9998`） |
+
+systemd unit：`docs/relaysrv.service`。
+
 ## 分层架构（`internal/` + `cmd/`）
 
 ```
 cmd/desktop/              wails 桌面（Svelte 5 Tab：Connect/Chat/Speed/Files/Tunnels）
 cmd/cli/                  CLI daemon 二进制（HTTP REST + 嵌入 Web UI，复用 internal/ + cmd/cli 自有 config/roomid，B 方案 desktop 零碰）
+cmd/relaysrv/             v4-relay 兜底服务器（独立二进制：token 配对 + io.Copy 透传 + 可选内嵌 STUN + admin HTTP；部署在公网 VPS）
 internal/session/         统一会话层（secure 后端 + StreamMux：消息/文件/测速/隧道）
 internal/engine/          5 模式编排 + secureUpgrade + Registry/DefaultModes
 internal/easyp2p/         fork gonc（MQTT信令/多STUN/NAT分类/打洞/LAN）→ connected conn + SharedKey
@@ -31,12 +50,13 @@ internal/tunnel/          端口映射（TCP/UDP，基于 StreamMux）
 internal/transport/       TCP/UDP buffer 调优（TuneTCPConn/TuneUDPBuffers/ClearUDPDeadlines）
 internal/{heartbeat,netutil,misc}/   辅助
 docs/p2punchd.service     systemd unit（开机自连 daemon，REST API + 嵌入 UI）
+docs/relaysrv.service     systemd unit（relaysrv 开机自启，relay+STUN+admin）
 docs/build-cli.sh         三架构（arm64/amd64/arm）交叉编译 + vite 前端构建
 ```
 
 数据流：`easyp2p` 打洞产出 **connected** `net.Conn`（`*net.UDPConn`/`*net.TCPConn`）+ ECDHE `SharedKey` → `engine.secureUpgrade`（`secure.DoNegotiationContext` + yamux → `StreamMux`）→ `session.NewSession` → `desktop` 调用。
 
-## 连接策略栈（5 模式）
+## 连接策略栈（5 直连模式 + 1 中转兜底）
 
 | 模式 | 说明 | 默认 |
 |------|------|------|
@@ -45,8 +65,13 @@ docs/build-cli.sh         三架构（arm64/amd64/arm）交叉编译 + vite 前�
 | `udp-v6` | IPv6 直连 UDP + secure(DTLS+KCP) | 是 |
 | `udp-v4` | IPv4 UDP 打洞（低 TTL + 600 端口生日悖论）+ secure(DTLS+KCP) | 是 |
 | `tcp-v4` | IPv4 TCP 打洞（+100 偏移 + 600×3 端口）+ secure(TLS) | **否** |
+| `v4-relay` | MQTT 换 ECDHE 密钥 → VPS relaysrv TCP 中转 + secure(TLS PSK) | **否** |
 
-默认链 `lan,tcp-v6,udp-v6,udp-v4`，按序尝试首个成功者胜。`tcp-v4` **不在默认链**：国内成功率 <10%，且其 TCP SYN 随机端口爆破（600×3）易触发运营商/路由器端口扫描检测致本地网络瘫痪——但仍可手选（`AllModes` 含 `tcp-v4`）。**纯 P2P，无 relay**（symmetric×symmetric 等硬 NAT 接受不通）。
+默认链 `lan,tcp-v6,udp-v6,udp-v4`，按序尝试首个成功者胜。`tcp-v4` **不在默认链**：国内成功率 <10%，且其 TCP SYN 随机端口爆破（600×3）易触发运营商/路由器端口扫描检测致本地网络瘫痪——但仍可手选（`AllModes` 含 `tcp-v4`）。
+
+### v4-relay 兜底（对称 NAT / 硬穿透失败）
+
+`v4-relay` 手选（`-modes v4-relay`），**不在默认链**：纯 P2P 优先，relay 仅在直连/打洞全失败时由用户显式启用。需配 `-relay <host:port>` 指向自部署的 relaysrv；空则 `ModeV4Relay` 返 err。流程：两端经 MQTT 交换 ECDHE 公钥 → 派生一致 token → 各 TCP 连 relaysrv 发 `RELAY <token>` 配对 → `secureUpgrade`（TLS1.3 PSK pinning + yamux）→ 统一 session。覆盖 `symmetric×symmetric` 等纯 P2P 打不通的硬 NAT，代价是流量经 VPS 中转（受 VPS 带宽限制）。详见 `internal/engine/mode_v4_relay.go` + `internal/easyp2p/relay_keyx.go`。
 
 ## 关键不变量（修改传输/NAT/secure 逻辑前必读）
 

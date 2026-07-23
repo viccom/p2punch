@@ -5,9 +5,9 @@
 
   // 与 internal/engine/dep.go 的 DefaultModes / validModes 保持一致（顺序即默认链）
   // 与 internal/engine AllModes / DefaultModes 一致（前后端命名统一，无别名映射）
-  const MODE_LIST = ['lan', 'tcp-v6', 'udp-v6', 'udp-v4', 'tcp-v4']
+  const MODE_LIST = ['lan', 'tcp-v6', 'udp-v6', 'udp-v4', 'tcp-v4', 'v4-relay']
 
-  let room = '', modes = '', stun = '', mqttBrokers = ''
+  let room = '', modes = '', stun = '', mqttBrokers = '', relay = ''
   let err = '', busy = false
   let selected = new Set()
 
@@ -16,6 +16,7 @@
       const cfg = await loadConfig()
       room = cfg.room || ''; modes = cfg.modes || ''
       stun = cfg.stun || ''; mqttBrokers = cfg.mqttBrokers || ''
+      relay = cfg.relayServer || ''
       // 回填多选状态：只认合法 udp-* 名。旧 quic-* 配置不映射（前后端命名一致），
       // 用户重新点 chip 即可，保存后 modes 自然更新为 udp-*。
       selected = new Set(modes.split(',').map(s => s.trim()).filter(s => MODE_LIST.includes(s)))
@@ -45,8 +46,8 @@
     }
     busy = true
     try {
-      await connect({ room, modes, stun, mqttBrokers, listenPort: 0 })
-      await saveConnectConfig({ room, modes, stun, mqttBrokers, listenPort: 0 })
+      await connect({ room, modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
+      await saveConnectConfig({ room, modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
     } catch (e) { err = String(e) }
     finally { busy = false }
   }
@@ -92,6 +93,10 @@
   <div class="form-row" style="margin-top:12px">
     <div class="form-group" style="flex:2"><label>STUN（逗号分隔，空 = 默认公共列表）</label><input bind:value={stun} placeholder="stun.cloudflare.com:3478"></div>
     <div class="form-group" style="flex:2"><label>MQTT Brokers（逗号分隔，空 = 默认公共列表）</label><input bind:value={mqttBrokers} placeholder="broker.hivemq.com:1883"></div>
+  </div>
+  <div class="form-group" style="margin-top:12px">
+    <label>Relay Server（v4-relay 用，空 = 禁用中转兜底）</label>
+    <input bind:value={relay} placeholder="relay.example.com:9999">
   </div>
   <div class="form-actions">
     {#if active}

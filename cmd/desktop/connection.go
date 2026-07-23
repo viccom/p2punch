@@ -21,6 +21,7 @@ func (a *App) runConnection(opts ConnectOpts, modeList []string, loopID uint64) 
 		Modes:       modeList,
 		STUNServers: parseCommaList(opts.STUN),
 		MQTTBrokers: parseCommaList(opts.MQTTBrokers),
+		RelayServer: opts.RelayServer,
 		ListenPort:  opts.ListenPort,
 		Verbose:     true,
 		OnModeLog:   func(s string) { a.emit(evtModeLog, s) },

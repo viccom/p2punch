@@ -47,7 +47,7 @@ func (t *Tracker) ShouldBeat(freq time.Duration) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
-	return now.Sub(t.lastWrite) > freq
+	return now.Sub(t.lastWrite) >= freq
 }
 
 // IsDead returns true when both read and write have been silent for longer
