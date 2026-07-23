@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"sync"
 
@@ -32,7 +33,7 @@ type sseHub struct {
 // event 是一条 SSE 事件：Name 对应前端 addEventListener 名，Data 序列化为 JSON。
 type event struct {
 	Name string `json:"name"`
-	Data any    `json:"data"`
+	Data any `json:"data"`
 }
 
 func newSSEHub() *sseHub { return &sseHub{subs: make(map[chan event]struct{})} }
@@ -96,7 +97,17 @@ func (h *sseHub) handler(w http.ResponseWriter, r *http.Request) {
 // ---- Daemon 推送辅助（对标桌面 a.emit / emitStatus / Status / currentSession） ----
 
 // emit 推送一条 SSE 事件给所有订阅者。
-func (d *Daemon) emit(name string, data any) { d.hub.broadcast(name, data) }
+//
+// modeLog 额外打到 stdout：daemon 模式下 headless 终端也能看到连接过程（trying/failed/
+// connected/MQTT 日志），不依赖 Web UI SSE 订阅——AutoConnect 在浏览器订阅前就 emit 了
+// 早期日志，SSE 无回放会丢，stdout 兜底让终端始终可见。status 频繁、message/file/speed
+// 是数据流，不在此打印（避免刷屏）。
+func (d *Daemon) emit(name string, data any) {
+	d.hub.broadcast(name, data)
+	if name == evtModeLog {
+		log.Printf("[mode] %v", data)
+	}
+}
 
 // emitStatus 推送当前连接状态快照（status 事件）。
 func (d *Daemon) emitStatus() { d.emit(evtStatus, d.statusSnapshot()) }
