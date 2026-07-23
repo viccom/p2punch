@@ -110,6 +110,9 @@ func secureUpgrade(ctx context.Context, rawconn net.Conn, sharedKey *[32]byte,
 	// 即 exitErr(ErrKeepAliveTimeout) 关闭整个 session（relay connected 后 ~9s 断的主要
 	// 嫌疑）。禁用后死连接由 session 层心跳判定，yamux 不再主动关 session。
 	ycfg.EnableKeepAlive = false
+	// 流控窗口调大：默认 256KB 限制单流吞吐 ≈ 窗口/RTT（跨省 50ms RTT 仅 ~40Mbps 上限）。
+	// 4MB 覆盖百兆×100ms RTT 的单流 BDP，让大文件/测速跑满带宽，对齐 UDP(KCP) 路径性能。
+	ycfg.MaxStreamWindowSize = 4 << 20
 	// 路由 yamux 内部诊断日志到 modeLog → stdout（排查用；yamux 默认写 os.Stderr 不可见）。
 	ycfg.LogOutput = logw
 	var sess *yamux.Session
@@ -122,7 +125,7 @@ func secureUpgrade(ctx context.Context, rawconn net.Conn, sharedKey *[32]byte,
 		nconn.Close()
 		return nil, fmt.Errorf("yamux: %w", err)
 	}
-	fmt.Fprintf(logw, "yamux session created (isClient=%v keepAlive=30s connWriteTimeout=10s)\n", isClient)
+	fmt.Fprintf(logw, "yamux session created (isClient=%v keepAlive=30s connWriteTimeout=10s streamWindow=4MB)\n", isClient)
 	return session.NewYamuxStreamMux(sess), nil
 }
 
