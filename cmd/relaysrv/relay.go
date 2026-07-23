@@ -56,10 +56,10 @@ type relaySession struct {
 func (s *relaySession) run(m *RelayManager) {
 	var wg sync.WaitGroup
 	wg.Add(2)
-	// a → b：从 a 读，写到 b
-	go func() { defer wg.Done(); s.copy(s.b, s.a, &s.bytesA2B) }()
-	// b → a：从 b 读，写到 a
-	go func() { defer wg.Done(); s.copy(s.a, s.b, &s.bytesB2A) }()
+	// a→b / b→a 各记方向：先结束（src EOF/error）的方向 = 先断的源端，
+	// 用于定位 relay 透传下 ~8-10s 断连的源端（a 还是 b）。
+	go func() { defer wg.Done(); s.copy(s.b, s.a, &s.bytesA2B, "a→b") }()
+	go func() { defer wg.Done(); s.copy(s.a, s.b, &s.bytesB2A, "b→a") }()
 	wg.Wait()
 
 	total := atomic.LoadUint64(&s.bytesA2B) + atomic.LoadUint64(&s.bytesB2A)
@@ -80,12 +80,16 @@ func (s *relaySession) run(m *RelayManager) {
 // copy 是单向 io.CopyBuffer，结束后关闭两端 conn。
 // 关闭对端是为了让另一方向的 copy 也能立即从 read 退出（避免半开）。
 // 关闭 src 是为了让另一方向的 copy（它把 src 当 dst）也能立即从 write 退出。
-func (s *relaySession) copy(dst, src net.Conn, counter *uint64) {
+func (s *relaySession) copy(dst, src net.Conn, counter *uint64, direction string) {
 	bufPtr := relayBufPool.Get().(*[]byte)
 	defer relayBufPool.Put(bufPtr)
 	buf := *bufPtr
 
-	n, _ := io.CopyBuffer(dst, src, buf)
+	n, err := io.CopyBuffer(dst, src, buf)
+	// err=nil: src 正常 EOF（src 端 client 主动 FIN，即应用层 session.Close）；
+	// err≠nil: 读/写错误（如 reset by peer / broken pipe = src 端 TCP 被网络 RST/切断）。
+	// 先打印结束的方向 = 先断的源端，是定位 relay 透传 8-10s 断连源端的关键证据。
+	log.Printf("[%s] copy %s ended: bytes=%d err=%v", s.id, direction, n, err)
 	atomic.AddUint64(counter, uint64(n))
 	dst.Close()
 	src.Close()

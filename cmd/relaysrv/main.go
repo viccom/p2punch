@@ -203,6 +203,10 @@ func handle(conn net.Conn, relay *RelayManager, wg *sync.WaitGroup) {
 // readLineStrict 按字节读取直到 \n（1024 上限，SetReadDeadline）。
 // 移植自 nattraversal cmd/signal/main.go：避免 bufio.Reader 预读污染后续 io.Copy 数据。
 func readLineStrict(conn net.Conn, deadline time.Time) (string, error) {
+	// 清除首行读取设的 ReadDeadline：配对成功后 conn 交 io.Copy 透传，若不清除，残留的
+	// deadline（now+10s）会在 10s 后到期，使 io.Copy 读返回 i/o timeout，relay 每 10s
+	// 必断（已由 copy err 日志证实：err=... i/o timeout, duration=10s）。
+	defer conn.SetReadDeadline(time.Time{})
 	var buf [1]byte
 	var line []byte
 	for {

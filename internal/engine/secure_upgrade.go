@@ -104,7 +104,14 @@ func secureUpgrade(ctx context.Context, rawconn net.Conn, sharedKey *[32]byte,
 	}
 
 	ycfg := yamux.DefaultConfig()
-	ycfg.EnableKeepAlive = true
+	// 禁用 yamux 内置 keepalive：session 层已有 HB(HeartbeatFreq=10s)+ReadTimeout(35s)
+	// 做死连接检测，yamux keepalive 冗余；其 Ping/pong 经 waitForSendErr 受
+	// ConnectionWriteTimeout(默认 10s) 限制，TCP-over-relay 多层透传下 ping 等不到 pong
+	// 即 exitErr(ErrKeepAliveTimeout) 关闭整个 session（relay connected 后 ~9s 断的主要
+	// 嫌疑）。禁用后死连接由 session 层心跳判定，yamux 不再主动关 session。
+	ycfg.EnableKeepAlive = false
+	// 路由 yamux 内部诊断日志到 modeLog → stdout（排查用；yamux 默认写 os.Stderr 不可见）。
+	ycfg.LogOutput = logw
 	var sess *yamux.Session
 	if isClient {
 		sess, err = yamux.Client(nconn, ycfg)
@@ -115,6 +122,7 @@ func secureUpgrade(ctx context.Context, rawconn net.Conn, sharedKey *[32]byte,
 		nconn.Close()
 		return nil, fmt.Errorf("yamux: %w", err)
 	}
+	fmt.Fprintf(logw, "yamux session created (isClient=%v keepAlive=30s connWriteTimeout=10s)\n", isClient)
 	return session.NewYamuxStreamMux(sess), nil
 }
 
