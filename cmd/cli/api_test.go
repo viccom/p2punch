@@ -499,7 +499,7 @@ func TestNewDaemonLoadsTunnelsFromConfig(t *testing.T) {
 	if err := SaveConfig(cfgPath, Config{Room: "r", TunnelConfigs: want}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	d, err := NewDaemon(":0", cfgPath, "", "")
+	d, err := NewDaemon(":0", cfgPath, "", "", "")
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
 	}

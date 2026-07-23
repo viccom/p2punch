@@ -14,9 +14,10 @@ func main() {
 	configPath := flag.String("config", defaultConfigPath(), "配置文件路径")
 	room := flag.String("room", "", "覆盖配置 room")
 	modes := flag.String("modes", "", "覆盖配置 modes（逗号分隔）")
+	relay := flag.String("relay", "", "relay server host:port（v4-relay mode 用）")
 	flag.Parse()
 
-	d, err := NewDaemon(*api, *configPath, *room, *modes)
+	d, err := NewDaemon(*api, *configPath, *room, *modes, *relay)
 	if err != nil {
 		log.Fatalf("daemon: %v", err)
 	}

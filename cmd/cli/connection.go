@@ -23,6 +23,7 @@ func (d *Daemon) runConnection(opts ConnectOpts, modeList []string, loopID uint6
 		Modes:       modeList,
 		STUNServers: parseCommaList(opts.STUN),
 		MQTTBrokers: parseCommaList(opts.MQTTBrokers),
+		RelayServer: opts.RelayServer,
 		ListenPort:  opts.ListenPort,
 		Verbose:     true,
 		OnModeLog:   func(s string) { d.emit(evtModeLog, s) },
