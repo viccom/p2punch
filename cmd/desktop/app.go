@@ -329,6 +329,7 @@ func (a *App) SaveConnectConfig(opts ConnectOpts) error {
 	cfg.Modes = opts.Modes
 	cfg.STUN = opts.STUN
 	cfg.MQTTBrokers = opts.MQTTBrokers
+	cfg.RelayServer = opts.RelayServer
 	cfg.ListenPort = opts.ListenPort
 	return a.SaveConfig(cfg) // 写回，tunnelConfigs 保留
 }
