@@ -3,6 +3,9 @@
 cmd/desktop/build/bin/
 /desktop.exe
 
+# release 交叉编译产物（build.sh 输出）
+/_release/
+
 # frontend generated (wails build / npm)
 cmd/desktop/frontend/node_modules/
 cmd/cli/frontend/node_modules/
