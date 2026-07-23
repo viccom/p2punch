@@ -19,7 +19,9 @@ func main() {
 	// GUI 无控制台，把 log.Printf（含 engine 连接日志）重定向到文件，便于诊断连接问题。
 	if dir := os.Getenv("APPDATA"); dir != "" {
 		_ = os.MkdirAll(filepath.Join(dir, "p2punch"), 0o700)
-		if f, err := os.OpenFile(filepath.Join(dir, "nattraversal", "desktop-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		// 目录名必须与上一行 MkdirAll 一致（p2punch）；不一致时全新安装该子目录不存在，
+		// os.OpenFile 不建父目录 → 失败 → 日志重定向静默失效，连接日志丢失。
+		if f, err := os.OpenFile(filepath.Join(dir, "p2punch", "desktop-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			log.SetOutput(f)
 		}
 	}
