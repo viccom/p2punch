@@ -94,6 +94,15 @@
     history = loadHistory()
   }
 
+  // saveNote 仅写入 room 历史中的 note（不触网、不动 Go 配置）：
+  // 用户改完备注后无需点 Connect 即可固化到 localStorage。
+  // 仅在当前 room 命中历史时启用，避免误创建空 note 记录。
+  function saveNote() {
+    if (!history.some(h => h.room === room)) return
+    recordHistory(room, note)
+    history = loadHistory()
+  }
+
   // connecting/connected 期间显示 Disconnect（可随时中止，不再被卡在循环里）
   $: active = $status.state === 'connecting' || $status.state === 'connected'
 
@@ -129,7 +138,13 @@
         <button class="btn btn-sm" type="button" on:click={removeCurrentHistory} title="从历史移除当前 room" disabled={!history.some(h => h.room === room)}>🗑</button>
       </div>
     {/if}
-    <input bind:value={note} placeholder="备注（可选，如：家里电脑）" style="margin-top:6px">
+    <div class="input-row" style="margin-top:6px">
+      <input bind:value={note} placeholder="备注（可选，如：家里电脑）">
+      <button class="btn btn-sm" type="button"
+              on:click={saveNote}
+              disabled={!history.some(h => h.room === room)}
+              title="保存备注到 room 历史（不连接）">💾</button>
+    </div>
   </div>
   <div class="form-group" style="margin-top:12px">
     <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4）</label>
