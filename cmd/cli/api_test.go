@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -703,4 +704,51 @@ func TestShutdownWithSession(t *testing.T) {
 	if !d.stopping {
 		t.Error("stopping should be true after Shutdown")
 	}
+}
+
+// TestHandleSetReceiveDir_PreservesEffectiveRoom: 设接收目录的读改写不得用磁盘旧 room
+// 覆盖运行时 effective room（审查 CRITICAL：handleSetReceiveDir 漏 cfg.Room=effective）。
+// 磁盘残留旧版本自定义 room 时，设 receivedir 后 d.cfg.Room 必须仍是 effective。
+func TestHandleSetReceiveDir_PreservesEffectiveRoom(t *testing.T) {
+	d := newTestDaemon(t) // d.cfg.Room = "testroom123"（effective）
+	if err := SaveConfig(d.configPath, Config{Room: "old-custom-room"}); err != nil {
+		t.Fatalf("seed disk old room: %v", err)
+	}
+	rec := do(t, d, http.MethodPost, "/api/receivedir", map[string]string{"dir": t.TempDir()})
+	if rec.Code != 200 {
+		t.Fatalf("receivedir code = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if d.cfg.Room != "testroom123" {
+		t.Errorf("effective room corrupted by receivedir: d.cfg.Room=%q want testroom123 (disk old room leaked)", d.cfg.Room)
+	}
+}
+
+// TestEffectiveRoom_ConcurrentWithConfig: effectiveRoom 读与 handleConfig 写 d.cfg 必须同步
+// （审查 race：d.cfg=cfg 不持 d.mu）。修复前 -race 报 d.cfg data race。
+func TestEffectiveRoom_ConcurrentWithConfig(t *testing.T) {
+	d := newTestDaemon(t)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = d.effectiveRoom()
+			}
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			do(t, d, http.MethodPost, "/api/config", ConnectOpts{Modes: "lan"})
+		}
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }

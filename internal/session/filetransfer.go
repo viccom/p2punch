@@ -203,6 +203,8 @@ func HandleFileRX(st net.Conn, dir string, onComplete func(fileName, savePath st
 	log.Printf("[RECV] %s saved: %s in %v = %.2f Mbps",
 		saveName, netutil.FormatSize(written), elapsed.Round(time.Millisecond), mbps)
 	if onComplete != nil {
-		onComplete(saveName, absPath(saveName), int64(written), elapsed)
+		// FileName 用 basename（与 SendFile 对称，含 (N) 序号后缀）；dir 非空时 saveName 是
+		// 绝对路径，不能直接传给 onComplete——否则前端 FileName 显示完整路径。
+		onComplete(filepath.Base(saveName), absPath(saveName), int64(written), elapsed)
 	}
 }

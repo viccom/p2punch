@@ -147,7 +147,9 @@ func (d *Daemon) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	d.cfg = cfg
+	d.mu.Lock()
+	d.cfg = cfg // 持 d.mu 写，与 effectiveRoom 读同步（race 修复）
+	d.mu.Unlock()
 	writeJSON(w, cfg, http.StatusOK)
 }
 
@@ -173,14 +175,15 @@ func (d *Daemon) handleSetReceiveDir(w http.ResponseWriter, r *http.Request) {
 	d.persistMu.Lock()
 	defer d.persistMu.Unlock()
 	cfg := LoadConfig(d.configPath)
+	cfg.Room = d.effectiveRoom() // 防磁盘旧 room 反写运行时 effective（与 handleConfig 一致）
 	cfg.ReceiveDir = body.Dir
 	if err := SaveConfig(d.configPath, cfg); err != nil {
 		writeJSON(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	d.cfg = cfg
 	d.mu.Lock()
-	d.receiveDir = cfg.ReceiveDir // 同步运行时 getter（连接后改目录无需重连）
+	d.cfg = cfg // 持 d.mu 写，与 effectiveRoom 读同步（race 修复）
+	d.receiveDir = cfg.ReceiveDir
 	d.mu.Unlock()
 	writeJSON(w, map[string]string{"receiveDir": cfg.ReceiveDir}, http.StatusOK)
 }

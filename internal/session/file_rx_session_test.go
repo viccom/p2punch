@@ -47,7 +47,7 @@ func TestSecureSession_FileRX_WithDir(t *testing.T) {
 		t.Fatalf("yamux client: %v", e)
 	}
 
-	got := make(chan string, 1)
+	got := make(chan FileTransferResult, 1)
 	type ns struct {
 		s Session
 		e error
@@ -56,7 +56,7 @@ func TestSecureSession_FileRX_WithDir(t *testing.T) {
 	go func() {
 		s, e := NewSession(context.Background(), &Outcome{Mux: srvMux, IsClient: false},
 			WithFileReceiveDir(func() string { return recvDir }),
-			WithOnFileReceived(func(r FileTransferResult) { got <- r.Path }))
+			WithOnFileReceived(func(r FileTransferResult) { got <- r }))
 		srvCh <- ns{s, e}
 	}()
 	go func() {
@@ -83,11 +83,14 @@ func TestSecureSession_FileRX_WithDir(t *testing.T) {
 	}
 
 	select {
-	case savePath := <-got:
-		if filepath.Dir(savePath) != recvDir {
-			t.Fatalf("file saved outside recvDir: got=%q dir=%q", savePath, recvDir)
+	case r := <-got:
+		if filepath.Dir(r.Path) != recvDir {
+			t.Fatalf("file saved outside recvDir: got=%q dir=%q", r.Path, recvDir)
 		}
-		b, err := os.ReadFile(savePath)
+		if r.FileName != "send.txt" {
+			t.Errorf("FileName = %q, want send.txt (basename, not full path)", r.FileName)
+		}
+		b, err := os.ReadFile(r.Path)
 		if err != nil || string(b) != "from-peer" {
 			t.Fatalf("recv file wrong: %v %q", err, string(b))
 		}
