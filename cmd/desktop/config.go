@@ -26,6 +26,7 @@ type Config struct {
 	MQTTBrokers   string         `json:"mqttBrokers"`
 	RelayServer   string         `json:"relayServer"`
 	ListenPort    int            `json:"listenPort"`
+	ReceiveDir    string         `json:"receiveDir"` // 文件接收目录；空=CWD（保持原行为）
 	TunnelConfigs []TunnelConfig `json:"tunnelConfigs"`
 }
 

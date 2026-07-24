@@ -30,6 +30,7 @@ type secureSession struct {
 	mux      StreamMux
 	isServer bool // mainStream 配对：isServer=Accept，client=Open
 	cb       *callbacks
+	fileDir  func() string // 动态接收目录；nil/返回"" → CWD（保持原行为）
 
 	mainStream net.Conn
 	writeMu    sync.Mutex
@@ -51,6 +52,7 @@ func newSecureSession(ctx context.Context, out *Outcome, opts *sessionOpts) (Ses
 		mux:      out.Mux,
 		isServer: !out.IsClient,
 		cb:       &opts.cb,
+		fileDir:  opts.fileDir,
 		ht:       heartbeat.NewTracker(),
 		done:     make(chan struct{}),
 	}
@@ -334,7 +336,11 @@ func (s *secureSession) Run(_ context.Context) error {
 				streamWG.Add(1)
 				go func(st net.Conn) {
 					defer streamWG.Done()
-					HandleFileRX(st, func(name, savePath string, size int64, elapsed time.Duration) {
+					dir := ""
+					if s.fileDir != nil {
+						dir = s.fileDir() // 快照读，调用方 mu 保证并发安全（R11）
+					}
+					HandleFileRX(st, dir, func(name, savePath string, size int64, elapsed time.Duration) {
 						s.cb.fireFile(FileTransferResult{FileName: name, Path: savePath, Size: size, Elapsed: elapsed})
 					})
 				}(st)

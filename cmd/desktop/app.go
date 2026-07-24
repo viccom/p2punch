@@ -14,6 +14,7 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"p2punch/internal/engine"
+	"p2punch/internal/misc"
 	"p2punch/internal/session"
 	"p2punch/internal/tunnel"
 )
@@ -36,6 +37,7 @@ type App struct {
 	stopping      bool           // 只有 Disconnect() 置 true；runConnection 据此退出（区别于 session 自然结束）
 	loopID        uint64         // 新 Connect 递增，旧重连循环检测不匹配自动退出
 	tunnelConfigs []TunnelConfig // 用户配置的隧道（持久化 + 重连自动重建）
+	receiveDir    string         // 文件接收目录；空=CWD（getter 动态读，连接后改不重连）
 	persistMu     sync.Mutex     // 串行化配置文件读-改-写，防并发 Add/Remove 丢更新
 }
 
@@ -47,8 +49,10 @@ func NewApp() *App {
 // OS 文件拖拽由前端 OnFileDrop(cb, false) 直接接收（见 App.svelte），Go 侧无需注册。
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	a.tunnelConfigs = a.LoadConfig().TunnelConfigs // 启动加载持久化的隧道配置
-	initSystray(a)                                 // Windows 起托盘；其他平台空实现
+	cfg := a.LoadConfig()
+	a.tunnelConfigs = cfg.TunnelConfigs // 启动加载持久化的隧道配置
+	a.receiveDir = cfg.ReceiveDir       // 启动恢复文件接收目录（空=CWD）
+	initSystray(a)                      // Windows 起托盘；其他平台空实现
 }
 
 // shutdown 由 wails 在退出时调用。
@@ -164,6 +168,12 @@ func (a *App) SendFile(path string) (session.FileTransferResult, error) {
 // 故由后端用 wails runtime 的 OpenFileDialog 代选）。
 func (a *App) SelectFile() (string, error) {
 	return wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{Title: "选择文件"})
+}
+
+// SelectDir 弹出原生目录选择框，返回所选目录绝对路径（取消返回空串）。
+// 前端无法直接拿真实目录路径，由后端 wails runtime OpenDirectoryDialog 代选。
+func (a *App) SelectDir() (string, error) {
+	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{Title: "选择文件接收目录"})
 }
 
 func (a *App) Speedtest(sizeMB int) (session.SpeedtestResult, error) {
@@ -332,6 +342,23 @@ func (a *App) SaveConnectConfig(opts ConnectOpts) error {
 	cfg.RelayServer = opts.RelayServer
 	cfg.ListenPort = opts.ListenPort
 	return a.SaveConfig(cfg) // 写回，tunnelConfigs 保留
+}
+
+// SetReceiveDir 设置文件接收目录：空串=恢复 CWD；非空校验存在且为目录（misc.ValidateReceiveDir）。
+// 更新运行时 receiveDir（session getter 动态读，无需重连）+ 持久化（读改写，保留 tunnelConfigs）。
+func (a *App) SetReceiveDir(path string) error {
+	if err := misc.ValidateReceiveDir(path); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.receiveDir = path
+	a.mu.Unlock()
+
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	cfg := a.LoadConfig()
+	cfg.ReceiveDir = path
+	return a.SaveConfig(cfg)
 }
 
 // ---- 隧道应用协议启动器 ----

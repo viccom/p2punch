@@ -74,7 +74,8 @@ type TunnelInfo struct {
 type Option func(*sessionOpts)
 
 type sessionOpts struct {
-	cb callbacks
+	cb      callbacks
+	fileDir func() string // 动态接收目录；nil/返回"" → CWD（保持原行为）
 }
 
 // callbacks holds optional RX-side hooks. Implementations invoke them
@@ -127,6 +128,13 @@ func WithOnFileReceived(cb func(FileTransferResult)) Option {
 // speedtest completes.
 func WithOnSpeedtestReceived(cb func(SpeedtestResult)) Option {
 	return func(o *sessionOpts) { o.cb.onSpeedtestRecv = cb }
+}
+
+// WithFileReceiveDir 注册动态接收目录 getter。每次接收文件时调用，
+// 返回空串则保存到 CWD（保持原行为）。连接建立后改目录无需重连——
+// getter 动态读取最新值（R11：getter 只做快照读，并发安全由调用方 mu 保证）。
+func WithFileReceiveDir(getter func() string) Option {
+	return func(o *sessionOpts) { o.fileDir = getter }
 }
 
 // NewSession creates a Session for the given Outcome.

@@ -138,10 +138,11 @@ func uniqueCreate(name string) (*os.File, string, error) {
 	return nil, "", fmt.Errorf("too many name collisions for %s", name)
 }
 
-// HandleFileRX receives a QUIC file stream and saves it to the current directory.
-// onComplete is invoked after a successful save (may be nil); savePath is the
-// absolute on-disk path of the saved file.
-func HandleFileRX(st net.Conn, onComplete func(fileName, savePath string, size int64, elapsed time.Duration)) {
+// HandleFileRX 接收文件流并落盘。dir 为空 → 保存到进程 CWD（保持原行为）；
+// dir 非空 → 保存到 dir。所有安全校验（filepath.Base / 拒绝分隔符 / Windows 保留名 /
+// O_EXCL / MaxFileSize / 失败删残）对两种情况一致生效。
+// onComplete 在成功保存后调用（可为 nil）；savePath 为落盘绝对路径。
+func HandleFileRX(st net.Conn, dir string, onComplete func(fileName, savePath string, size int64, elapsed time.Duration)) {
 	header := make([]byte, 2+256+8)
 	if _, err := io.ReadFull(st, header[:2]); err != nil {
 		log.Printf("[RECV] file header: %v", err)
@@ -179,7 +180,9 @@ func HandleFileRX(st net.Conn, onComplete func(fileName, savePath string, size i
 
 	// H-NEW-3：uniqueCreate 原子创建 + 序号唯一化，防并发同名写竞态。
 	// 并发同名时第二个存为 "name (1).ext"，内容不再交错损坏。
-	out, saveName, err := uniqueCreate(fileName)
+	// dir 为空时 filepath.Join("",fileName)=fileName（相对 → CWD，原行为不变）；
+	// 非空时为绝对路径，落指定目录。join 后交 uniqueCreate，序号逻辑对绝对路径同样正确。
+	out, saveName, err := uniqueCreate(filepath.Join(dir, fileName))
 	if err != nil {
 		log.Printf("[RECV] create %s: %v", fileName, err)
 		return

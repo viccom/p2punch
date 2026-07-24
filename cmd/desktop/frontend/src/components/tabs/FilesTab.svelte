@@ -1,10 +1,50 @@
 <script>
+  import { onMount } from 'svelte'
   import { files, status } from '../../lib/stores'
-  import { selectFile } from '../../lib/api'
+  import { selectFile, selectDir, setReceiveDir, loadConfig } from '../../lib/api'
   import { showToast } from '../../lib/toast'
+
+  let recvDir = ''
+  let dirHistory = []
+  const DIR_HIST_KEY = 'p2punch.receiveDirHistory.v1'
 
   $: connected = $status.state === 'connected'
   $: sending = !!$files.active
+
+  onMount(async () => {
+    try { const cfg = await loadConfig(); recvDir = cfg.receiveDir || '' } catch {}
+    dirHistory = loadDirHist()
+  })
+  function loadDirHist() {
+    try {
+      const a = JSON.parse(localStorage.getItem(DIR_HIST_KEY) || '[]')
+      return Array.isArray(a) ? a.filter(x => typeof x === 'string') : []
+    } catch { return [] }
+  }
+  function pushDirHist(dir) {
+    if (!dir) return
+    const list = loadDirHist().filter(x => x !== dir)
+    list.unshift(dir)
+    dirHistory = list.slice(0, 10)
+    try { localStorage.setItem(DIR_HIST_KEY, JSON.stringify(dirHistory)) } catch {}
+  }
+  async function pickDir() {
+    let path
+    try { path = await selectDir() } catch { return }
+    if (!path) return
+    try { await setReceiveDir(path); recvDir = path; pushDirHist(path); showToast('接收目录已设置') }
+    catch (e) { showToast('设置失败: ' + (e && e.message || e)) }
+  }
+  async function resetDir() {
+    try { await setReceiveDir(''); recvDir = ''; showToast('已恢复到工作目录') }
+    catch (e) { showToast('失败: ' + (e && e.message || e)) }
+  }
+  async function applyDirHistory(e) {
+    const p = e.currentTarget.value
+    e.currentTarget.value = ''
+    if (!p) return
+    try { await setReceiveDir(p); recvDir = p; pushDirHist(p) } catch (er) { showToast('失败: ' + er) }
+  }
 
   async function pickAndSend() {
     let path
@@ -35,7 +75,23 @@
 
 <div class="card">
   <h2>Files</h2>
-  <p>发送文件到对端（接收方落盘到工作目录）。可拖拽文件到任意位置；目录会被拒绝。</p>
+  <p>发送文件到对端（接收方落盘到接收目录，未设置则存工作目录）。可拖拽文件到任意位置；目录会被拒绝。</p>
+
+  <div class="form-group" style="margin-bottom:12px">
+    <label>接收目录{#if !recvDir}（当前：工作目录）{/if}</label>
+    <div class="input-row">
+      <input value={recvDir || '(工作目录 CWD)'} readonly placeholder="(工作目录 CWD)">
+      <button class="btn btn-sm" type="button" on:click={pickDir}>选择…</button>
+      {#if recvDir}<button class="btn btn-sm" type="button" on:click={resetDir} title="恢复到工作目录">↺</button>{/if}
+    </div>
+    {#if dirHistory.length}
+      <select on:change={applyDirHistory} value="" style="margin-top:6px">
+        <option value="">历史目录…</option>
+        {#each dirHistory as d}<option value={d}>{d}</option>{/each}
+      </select>
+    {/if}
+  </div>
+
   <button class="btn primary" on:click={pickAndSend} disabled={!connected}>
     {sending ? 'Sending…' : '选择文件并发送'}
   </button>

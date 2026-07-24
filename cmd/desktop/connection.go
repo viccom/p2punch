@@ -141,6 +141,11 @@ func (a *App) tryConnect(deps engine.Deps, modeList []string, loopID uint64) boo
 			session.WithOnSpeedtestReceived(func(r session.SpeedtestResult) {
 				a.emit(evtSpeedIn, r)
 			}),
+			session.WithFileReceiveDir(func() string {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return a.receiveDir // 快照读，连接后改目录无需重连（R11 持 mu）
+			}),
 		)
 		if err != nil {
 			a.emit(evtModeLog, "session create: "+err.Error())
