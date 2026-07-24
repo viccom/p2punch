@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -35,6 +36,7 @@ type Daemon struct {
 	stopping   bool               // 主动断开标志（区别于 session 自然结束）
 	loopID     uint64             // 重连循环代际（新 Connect 递增，旧循环自退）
 	tunnelCfgs []TunnelConfig     // 用户配置的隧道（持久化 + 重连自愈）
+	receiveDir string             // 文件接收目录；空=CWD（getter 动态读）
 	persistMu  sync.Mutex         // 串行化配置读-改-写，防并发丢更新
 }
 
@@ -43,8 +45,15 @@ type Daemon struct {
 // 重连循环共享同一份内存；持久化重建是单一来源（文件 → 内存 → 文件）。
 func NewDaemon(api, configPath, roomOverride, modesOverride, relayOverride string) (*Daemon, error) {
 	cfg := LoadConfig(configPath)
+	// room 来源唯一化（需求 1）：-room 非空 → 校验后用 flag；否则强制本机 defaultRoom()，
+	// 无视配置文件里的旧自定义 room（它不再作为 CLI room 来源）。
 	if roomOverride != "" {
+		if err := validateRoom(roomOverride); err != nil {
+			return nil, fmt.Errorf("invalid -room: %w", err)
+		}
 		cfg.Room = roomOverride
+	} else {
+		cfg.Room = defaultRoom()
 	}
 	if modesOverride != "" {
 		cfg.Modes = modesOverride
@@ -59,7 +68,16 @@ func NewDaemon(api, configPath, roomOverride, modesOverride, relayOverride strin
 		hub:        newSSEHub(),
 		state:      "disconnected",
 		tunnelCfgs: append([]TunnelConfig(nil), cfg.TunnelConfigs...),
+		receiveDir: cfg.ReceiveDir,
 	}, nil
+}
+
+// effectiveRoom 返回当前生效的 room（-room 或本机 defaultRoom），持 mu 快照读。
+// room 不可由 API 改（需求 1）：handleConnect/handleConfig 用此值，忽略请求体 room。
+func (d *Daemon) effectiveRoom() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cfg.Room
 }
 
 // ServeHTTP 启动 HTTP API + 静态前端托管（非阻塞：ListenAndServe 在 goroutine）。

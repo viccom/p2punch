@@ -102,6 +102,19 @@ func TestHandleConnectConflict(t *testing.T) {
 	}
 }
 
+// TestHandleConnectRejectsForeignRoom: room 不可由 API 改——POST 携带与 effective 不同的
+// room → 400（room 由 -room 或本机 ID 决定）。在 runConnection 启动前拒绝，不触发网络。
+func TestHandleConnectRejectsForeignRoom(t *testing.T) {
+	d := newTestDaemon(t) // effective room = testroom123
+	rec := do(t, d, http.MethodPost, "/api/connect", ConnectOpts{Room: "different-room-1"})
+	if rec.Code != 400 {
+		t.Errorf("foreign room: code = %d, want 400", rec.Code)
+	}
+	if d.loopID != 0 {
+		t.Errorf("foreign room should not start connection loop, loopID = %d", d.loopID)
+	}
+}
+
 func TestHandleDisconnectWhileDisconnected(t *testing.T) {
 	// disconnected 状态下 disconnect：无 session/cancel，仍 200 + 状态不变
 	d := newTestDaemon(t)
@@ -139,7 +152,8 @@ func TestHandleConfigGetPostRoundTrip(t *testing.T) {
 		t.Errorf("initial room = %q, want testroom123", cfg.Room)
 	}
 
-	// POST → 保存 + 返回更新后配置
+	// POST → 保存。room 不可由 API 改（effective room）：POST 携带的 Room 必须被忽略，
+	// 保持 effective（testroom123）；其他连接参数正常 round-trip。
 	rec = do(t, d, http.MethodPost, "/api/config", ConnectOpts{
 		Room: "newroom456", Modes: "lan,udp-v4", STUN: "stun:1.2.3.4:3478",
 	})
@@ -150,18 +164,21 @@ func TestHandleConfigGetPostRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if got.Room != "newroom456" || got.Modes != "lan,udp-v4" || got.STUN != "stun:1.2.3.4:3478" {
+	if got.Room != "testroom123" {
+		t.Errorf("room should stay effective testroom123, got %q", got.Room)
+	}
+	if got.Modes != "lan,udp-v4" || got.STUN != "stun:1.2.3.4:3478" {
 		t.Errorf("POST config round-trip mismatch: %+v", got)
 	}
 
-	// 内存 cfg 已更新
-	if d.cfg.Room != "newroom456" {
-		t.Errorf("d.cfg.Room = %q, want newroom456", d.cfg.Room)
+	// 内存 cfg：room 不变（effective 不可变），其他字段更新
+	if d.cfg.Room != "testroom123" {
+		t.Errorf("d.cfg.Room = %q, want testroom123 (effective, immutable)", d.cfg.Room)
 	}
 
-	// 持久化：重新 LoadConfig 读回应一致
+	// 持久化：room 保持 effective，modes round-trip
 	reloaded := LoadConfig(d.configPath)
-	if reloaded.Room != "newroom456" || reloaded.Modes != "lan,udp-v4" {
+	if reloaded.Room != "testroom123" || reloaded.Modes != "lan,udp-v4" {
 		t.Errorf("persisted config mismatch: %+v", reloaded)
 	}
 

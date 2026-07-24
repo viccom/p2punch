@@ -38,18 +38,11 @@
 
   async function doConnect() {
     err = ''
-    if (room.length < 8 || room.length > 32) {
-      err = `room 需 8-32 字符（当前 ${room.length}）`
-      return
-    }
-    if (!/^[a-zA-Z0-9_-]+$/.test(room)) {
-      err = 'room 仅允许字母数字、-、_'
-      return
-    }
+    // room 由后端 effective 决定（-room 或本机 ID），前端不可改、不传（需求 1）。
     busy = true
     try {
-      await connect({ room, modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
-      await saveConnectConfig({ room, modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
+      await connect({ modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
+      await saveConnectConfig({ modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
     } catch (e) { err = String(e) }
     finally { busy = false }
   }
@@ -57,16 +50,6 @@
   async function doDisconnect() {
     err = ''
     try { await disconnect() } catch (e) { err = String(e) }
-  }
-
-  // 生成 16 位随机房间号（小写字母+数字）。房间号即 MQTT 信令 PSK，不能含空格。
-  function randomRoom() {
-    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
-    const buf = new Uint8Array(16)
-    crypto.getRandomValues(buf)
-    let s = ''
-    for (let i = 0; i < 16; i++) s += chars[buf[i] % chars.length]
-    room = s
   }
 
   // connecting/connected 期间显示 Disconnect（可随时中止，不再被卡在循环里）
@@ -88,11 +71,8 @@
   <h2>Connect to Peer</h2>
   <p>通过公共 MQTT broker + STUN 建立 P2P 直连（零基础设施），设置自动保存。</p>
   <div class="form-group">
-    <label>Room</label>
-    <div class="input-row">
-      <input bind:value={room} placeholder="8-32位字母数字">
-      <button class="btn btn-sm" type="button" on:click={randomRoom} title="生成 16 位随机房间号">🎲 生成</button>
-    </div>
+    <label>Room（本机 ID 派生，由 -room 启动参数修改）</label>
+    <input value={room} readonly title="room 由本机 ID 或 -room 参数决定，前端不可修改">
   </div>
   <div class="form-group" style="margin-top:12px">
     <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4）</label>

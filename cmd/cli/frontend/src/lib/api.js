@@ -12,6 +12,7 @@ const json = (method, path, body) =>
 export const status              = ()     => json('GET',    '/api/status')
 export const loadConfig          = ()     => json('GET',    '/api/config')
 export const saveConnectConfig   = (opts) => json('POST',   '/api/config', opts)
+export const setReceiveDir       = (dir)  => json('POST',   '/api/receivedir', { dir })
 export const connect             = (opts) => json('POST',   '/api/connect', opts)
 export const disconnect          = ()     => json('POST',   '/api/disconnect')
 export const sendText            = (msg)  => json('POST',   '/api/message', { text: msg })

@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"p2punch/internal/engine"
+	"p2punch/internal/misc"
 	"p2punch/internal/session"
 	"p2punch/internal/tunnel"
 )
@@ -24,6 +25,7 @@ func (d *Daemon) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/connect", d.handleConnect)
 	mux.HandleFunc("/api/disconnect", d.handleDisconnect)
 	mux.HandleFunc("/api/config", d.handleConfig)
+	mux.HandleFunc("/api/receivedir", d.handleSetReceiveDir)
 
 	// 隧道配置 CRUD（Go 1.22 方法+路径模式；{i} 走 PathValue）。
 	mux.HandleFunc("GET /api/tunnels", d.handleListTunnels)
@@ -53,10 +55,14 @@ func (d *Daemon) handleConnect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := validateRoom(opts.Room); err != nil {
-		writeJSON(w, err.Error(), http.StatusBadRequest)
+	// room 强制 effective（需求 1）：空 → 补 effective；非空且 != effective → 400
+	// （room 由 -room 或本机 ID 决定，不可通过 API 改）。
+	eff := d.effectiveRoom()
+	if opts.Room != "" && opts.Room != eff {
+		writeJSON(w, "room 由 -room 启动参数或本机 ID 决定，不可通过 API 修改", http.StatusBadRequest)
 		return
 	}
+	opts.Room = eff
 	modeList, err := engine.ParseModes(opts.Modes)
 	if err != nil {
 		writeJSON(w, err.Error(), http.StatusBadRequest)
@@ -127,10 +133,11 @@ func (d *Daemon) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// SaveConnectConfig 语义：读现有（含 tunnelConfigs）→ 改连接参数 → 写回。
+	// 不碰 ReceiveDir（它由 /api/receivedir 专门管，避免连接保存清空接收目录）。
 	d.persistMu.Lock()
 	defer d.persistMu.Unlock()
 	cfg := LoadConfig(d.configPath)
-	cfg.Room = opts.Room
+	cfg.Room = d.effectiveRoom() // room 不可由 API 改（需求 1），保持当前 effective
 	cfg.Modes = opts.Modes
 	cfg.STUN = opts.STUN
 	cfg.MQTTBrokers = opts.MQTTBrokers
@@ -142,6 +149,40 @@ func (d *Daemon) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	d.cfg = cfg
 	writeJSON(w, cfg, http.StatusOK)
+}
+
+// handleSetReceiveDir POST /api/receivedir {dir} —— 只改接收目录，保留其他配置（读改写）。
+// dir 空串=恢复 CWD；非空校验存在且为目录（misc.ValidateReceiveDir）。路径解释为 daemon
+// 主机路径（远程访问 Web UI 时，不是浏览器主机路径）。
+func (d *Daemon) handleSetReceiveDir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Dir string `json:"dir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := misc.ValidateReceiveDir(body.Dir); err != nil {
+		writeJSON(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	d.persistMu.Lock()
+	defer d.persistMu.Unlock()
+	cfg := LoadConfig(d.configPath)
+	cfg.ReceiveDir = body.Dir
+	if err := SaveConfig(d.configPath, cfg); err != nil {
+		writeJSON(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	d.cfg = cfg
+	d.mu.Lock()
+	d.receiveDir = cfg.ReceiveDir // 同步运行时 getter（连接后改目录无需重连）
+	d.mu.Unlock()
+	writeJSON(w, map[string]string{"receiveDir": cfg.ReceiveDir}, http.StatusOK)
 }
 
 // ---- Phase 3：隧道 CRUD + 消息 + 测速 + 文件上传 REST 端点 ----

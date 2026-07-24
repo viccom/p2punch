@@ -1,10 +1,43 @@
 <script>
+  import { onMount } from 'svelte'
   import { files, status } from '../../lib/stores'
+  import { loadConfig, setReceiveDir } from '../../lib/api'
+  import { showToast } from '../../lib/toast'
 
   let fileInput
+  let recvDir = ''
+  let dirInput = ''
+  let dirHistory = []
+  const DIR_HIST_KEY = 'p2punch.receiveDirHistory.v1'
 
   $: connected = $status.state === 'connected'
   $: sending = !!$files.active
+
+  onMount(async () => {
+    try { const cfg = await loadConfig(); recvDir = cfg.receiveDir || ''; dirInput = recvDir } catch {}
+    dirHistory = loadDirHist()
+  })
+  function loadDirHist() {
+    try {
+      const a = JSON.parse(localStorage.getItem(DIR_HIST_KEY) || '[]')
+      return Array.isArray(a) ? a.filter(x => typeof x === 'string') : []
+    } catch { return [] }
+  }
+  function pushDirHist(dir) {
+    if (!dir) return
+    const list = loadDirHist().filter(x => x !== dir)
+    list.unshift(dir)
+    dirHistory = list.slice(0, 10)
+    try { localStorage.setItem(DIR_HIST_KEY, JSON.stringify(dirHistory)) } catch {}
+  }
+  async function saveDir() {
+    try {
+      await setReceiveDir(dirInput)
+      recvDir = dirInput
+      pushDirHist(dirInput)
+      showToast('接收目录已保存')
+    } catch (e) { showToast('保存失败: ' + (e && e.message || e)) }
+  }
 
   function pickAndSend() {
     fileInput.click()
@@ -38,7 +71,22 @@
 
 <div class="card">
   <h2>Files</h2>
-  <p>发送文件到对端（接收方落盘到工作目录）。可拖拽文件到任意位置；目录会被拒绝。</p>
+  <p>发送文件到对端（接收方落盘到接收目录，未设置则存工作目录）。目录会被拒绝。</p>
+
+  <div class="form-group" style="margin-bottom:12px">
+    <label>接收目录{#if !recvDir}（当前：工作目录）{/if}</label>
+    <div class="input-row">
+      <input bind:value={dirInput} placeholder="daemon 主机上的目录路径（空=工作目录）">
+      <button class="btn btn-sm" type="button" on:click={saveDir}>保存</button>
+    </div>
+    {#if dirHistory.length}
+      <select on:change={(e) => { if (e.currentTarget.value) { dirInput = e.currentTarget.value }; e.currentTarget.value = '' }} style="margin-top:6px">
+        <option value="">历史目录…</option>
+        {#each dirHistory as d}<option value={d}>{d}</option>{/each}
+      </select>
+    {/if}
+  </div>
+
   <input bind:this={fileInput} type="file" on:change={onFileSelect} hidden />
   <button class="btn primary" on:click={pickAndSend} disabled={!connected}>
     {sending ? 'Sending…' : '选择文件并发送'}
