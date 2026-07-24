@@ -4,12 +4,14 @@
   import { modeLogs, status } from '../../lib/stores'
   import { connect, disconnect, loadConfig, saveConnectConfig } from '../../lib/api'
   import { showToast } from '../../lib/toast'
+  import { loadHistory, recordHistory, removeHistory } from '../../lib/roomHistory'
 
   // 与 internal/engine/dep.go 的 DefaultModes / validModes 保持一致（顺序即默认链）
   // 与 internal/engine AllModes / DefaultModes 一致（前后端命名统一，无别名映射）
   const MODE_LIST = ['lan', 'tcp-v6', 'udp-v6', 'udp-v4', 'tcp-v4', 'v4-relay']
 
   let room = '', modes = '', stun = '', mqttBrokers = '', relay = ''
+  let note = '', history = []
   let err = '', busy = false
   let selected = new Set()
 
@@ -19,6 +21,7 @@
       room = cfg.room || ''; modes = cfg.modes || ''
       stun = cfg.stun || ''; mqttBrokers = cfg.mqttBrokers || ''
       relay = cfg.relayServer || ''
+      history = loadHistory()
       // 回填多选状态：只认合法 udp-* 名。旧 quic-* 配置不映射（前后端命名一致），
       // 用户重新点 chip 即可，保存后 modes 自然更新为 udp-*。
       selected = new Set(modes.split(',').map(s => s.trim()).filter(s => MODE_LIST.includes(s)))
@@ -50,6 +53,9 @@
     try {
       await connect({ room, modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
       await saveConnectConfig({ room, modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
+      // 连接请求被接受后记录到历史（第一版语义：记录"用过"，不等真正握手成功）
+      recordHistory(room, note)
+      history = loadHistory()
     } catch (e) { err = String(e) }
     finally { busy = false }
   }
@@ -67,6 +73,21 @@
     let s = ''
     for (let i = 0; i < 16; i++) s += chars[buf[i] % chars.length]
     room = s
+  }
+
+  // 从历史下拉选择：填充 room + 备注，重置 select 允许重复选同一项。
+  function pickHistory(e) {
+    const r = e.currentTarget.value
+    const h = history.find(x => x.room === r)
+    if (h) { room = h.room; note = h.note || '' }
+    e.currentTarget.value = ''
+  }
+
+  // 从历史移除当前 room（仅影响 localStorage 下拉，不动 Go 配置）。
+  function removeCurrentHistory() {
+    if (!history.some(h => h.room === room)) return
+    removeHistory(room)
+    history = loadHistory()
   }
 
   // connecting/connected 期间显示 Disconnect（可随时中止，不再被卡在循环里）
@@ -93,6 +114,18 @@
       <input bind:value={room} placeholder="8-32位字母数字">
       <button class="btn btn-sm" type="button" on:click={randomRoom} title="生成 16 位随机房间号">🎲 生成</button>
     </div>
+    {#if history.length}
+      <div class="input-row" style="margin-top:6px">
+        <select on:change={pickHistory} value="">
+          <option value="">选择历史 room…</option>
+          {#each history as h}
+            <option value={h.room}>{h.room}{h.note ? ` · ${h.note}` : ''}</option>
+          {/each}
+        </select>
+        <button class="btn btn-sm" type="button" on:click={removeCurrentHistory} title="从历史移除当前 room" disabled={!history.some(h => h.room === room)}>🗑</button>
+      </div>
+    {/if}
+    <input bind:value={note} placeholder="备注（可选，如：家里电脑）" style="margin-top:6px">
   </div>
   <div class="form-group" style="margin-top:12px">
     <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4）</label>
