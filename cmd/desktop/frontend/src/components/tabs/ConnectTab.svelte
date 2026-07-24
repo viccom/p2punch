@@ -22,6 +22,10 @@
       stun = cfg.stun || ''; mqttBrokers = cfg.mqttBrokers || ''
       relay = cfg.relayServer || ''
       history = loadHistory()
+      // 当前 room 命中历史时回填备注：避免重启后输入框看起来"丢备注"。
+      // 仅在 onMount 内执行一次，不覆盖用户后续任何手动输入。
+      const matched = history.find(h => h.room === room)
+      if (matched) note = matched.note || ''
       // 回填多选状态：只认合法 udp-* 名。旧 quic-* 配置不映射（前后端命名一致），
       // 用户重新点 chip 即可，保存后 modes 自然更新为 udp-*。
       selected = new Set(modes.split(',').map(s => s.trim()).filter(s => MODE_LIST.includes(s)))
