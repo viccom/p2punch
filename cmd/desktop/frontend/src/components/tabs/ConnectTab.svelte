@@ -87,6 +87,13 @@
     e.currentTarget.value = ''
   }
 
+  // editCurrentHistory 等价于 pickHistory：把当前行的 room + note 灌入输入框。
+  // 拆出来后 ✎ 按钮与 🗑 按钮各司其职，语义更清晰；不改 onMount / Connect 路径。
+  function editCurrentHistory() {
+    const h = history.find(x => x.room === room)
+    if (h) { room = h.room; note = h.note || '' }
+  }
+
   // 从历史移除当前 room（仅影响 localStorage 下拉，不动 Go 配置）。
   function removeCurrentHistory() {
     if (!history.some(h => h.room === room)) return
@@ -135,7 +142,12 @@
             <option value={h.room}>{h.room}{h.note ? ` · ${h.note}` : ''}</option>
           {/each}
         </select>
-        <button class="btn btn-sm" type="button" on:click={removeCurrentHistory} title="从历史移除当前 room" disabled={!history.some(h => h.room === room)}>🗑</button>
+        <button class="btn btn-sm" type="button" on:click={editCurrentHistory}
+                disabled={!history.some(h => h.room === room)}
+                title="把当前 room 的 room + 备注填入输入框（用于修改后保存）">✎</button>
+        <button class="btn btn-sm" type="button" on:click={removeCurrentHistory}
+                disabled={!history.some(h => h.room === room)}
+                title="从历史移除当前 room">🗑</button>
       </div>
     {/if}
     <div class="input-row" style="margin-top:6px">
