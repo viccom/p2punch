@@ -31,7 +31,7 @@ func ExchangeRelayKey(ctx context.Context, signal *MQTTSignalSession, sessionUid
 	}
 	myPub := myKey.PublicKeyBytes()
 	payload := relayKeyExchange{PubKey: base64.StdEncoding.EncodeToString(myPub)}
-	if err := signal.prepareTopic("p2punch-relay-keyx", sessionUid); err != nil { // 专属 topic salt
+	if err := signal.prepareTopic(ctx, "p2punch-relay-keyx", sessionUid); err != nil { // 专属 topic salt
 		return nil, false, err
 	}
 	remote, _, err := MQTT_SecureExchangeWithSession[relayKeyExchange](

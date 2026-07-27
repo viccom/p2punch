@@ -29,7 +29,7 @@ func ExchangeIPv6Address(ctx context.Context, room string, local *IPv6DirectPayl
 		return nil, fmt.Errorf("ipv6 mqtt: %w", err)
 	}
 	defer signal.Close()
-	if err := signal.prepareTopic("p2punch-v6", room); err != nil {
+	if err := signal.prepareTopic(ctx, "p2punch-v6", room); err != nil {
 		return nil, fmt.Errorf("ipv6 mqtt topic: %w", err)
 	}
 	topicCID := MQTT_GenerateClientID(TopicDesc_Signal, room, 0)
