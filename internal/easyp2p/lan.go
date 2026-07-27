@@ -196,6 +196,39 @@ func (f *lanSelfFilter) IsSelf(n string) bool {
 	return ok
 }
 
+// lanPunchPortSelector 把 punch port 的分配推迟到首次通过认证的对端
+// 握手（Initiator 收到有效 Response / Responder 收到有效 Beacon）之后。
+// sync.Once 保证两个 worker（Initiator + Responder）共享同一个端口，
+// 且分配错误只暴露一次给所有调用方。
+type lanPunchPortSelector struct {
+	once     sync.Once
+	allocate func() (int, error)
+	logger   *log.Logger
+	port     int
+	err      error
+}
+
+func newLanPunchPortSelector(allocate func() (int, error), logger *log.Logger) *lanPunchPortSelector {
+	if allocate == nil {
+		allocate = GetFreePort
+	}
+	return &lanPunchPortSelector{allocate: allocate, logger: logger}
+}
+
+func (s *lanPunchPortSelector) Get() (int, error) {
+	s.once.Do(func() {
+		s.port, s.err = s.allocate()
+		if s.err != nil {
+			s.err = fmt.Errorf("allocate LAN punch port: %w", s.err)
+			return
+		}
+		if s.logger != nil {
+			s.logger.Printf("Selected punchPort=%d after authenticated peer discovery\n", s.port)
+		}
+	})
+	return s.port, s.err
+}
+
 // ============================================================================
 // 组播网络层
 // ============================================================================
@@ -216,6 +249,10 @@ type lanMcastIface struct {
 }
 
 func newLanMcast(loggers ...*log.Logger) (*lanMcast, error) {
+	return newLanMcastWithInterfaces(net.Interfaces, loggers...)
+}
+
+func newLanMcastWithInterfaces(listInterfaces func() ([]net.Interface, error), loggers ...*log.Logger) (*lanMcast, error) {
 	gip := net.ParseIP(LANMulticastIP)
 	dst := &net.UDPAddr{IP: gip, Port: LANMulticastPort}
 	var logger *log.Logger
@@ -229,7 +266,7 @@ func newLanMcast(loggers ...*log.Logger) (*lanMcast, error) {
 	}
 	p := ipv4.NewPacketConn(c)
 
-	ifaces, enumErr := net.Interfaces()
+	ifaces, enumErr := listInterfaces()
 	var good []lanMcastIface
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 {
@@ -242,6 +279,17 @@ func newLanMcast(loggers ...*log.Logger) (*lanMcast, error) {
 			good = append(good, lanMcastIface{iface: iface})
 		} else if logger != nil {
 			logger.Printf("WARN: multicast join on %s failed: %v\n", iface.Name, err)
+		}
+	}
+	// 没有任何可用 iface（容器/受限环境枚举失败或全部不可组播）时，
+	// fallback 到系统默认多播接口，让 loopback 多播仍可工作。
+	if len(good) == 0 {
+		if err := p.JoinGroup(nil, &net.UDPAddr{IP: gip}); err != nil {
+			_ = c.Close()
+			if enumErr != nil {
+				return nil, fmt.Errorf("join multicast group on system interface after interface enumeration failed (%v): %w", enumErr, err)
+			}
+			return nil, fmt.Errorf("join multicast group on system interface: %w", err)
 		}
 	}
 	p.SetMulticastLoopback(true)
@@ -293,11 +341,11 @@ func (mc *lanMcast) broadcastAndSendTo(data []byte, dst net.Addr) {
 
 func (mc *lanMcast) ifaceSummary() string {
 	if len(mc.ifaces) == 0 {
-		summary := "none"
+		summary := "system-default"
 		if mc.enumErr != nil {
 			summary += fmt.Sprintf(" (enumErr=%v)", mc.enumErr)
 		}
-		return summary + " (fallback=239.255.255.250)"
+		return summary
 	}
 	parts := make([]string, 0, len(mc.ifaces))
 	for _, iface := range mc.ifaces {
@@ -399,19 +447,63 @@ func LANDiscoverPassive(ctx context.Context, sessionKey, transportPref string, t
 	return lanDiscover(ctx, sessionKey, transportPref, timeout, true, logWriter)
 }
 
+// lanDiscoverWorker 代表一个并发执行的 LAN 发现 worker（Initiator 或 Responder）。
+type lanDiscoverWorker func() (*LANDiscoverResult, error)
+
+// runLANDiscoverWorkers 并发执行 worker，首个返回 result 的胜出；
+// 任一 worker 返回 err 时立即终结并 cancel 兄弟 worker，不再傻等第二个。
+// 这避免了共享端口分配失败时还要等 idle sibling 超时（gonc 81b38ac）。
+func runLANDiscoverWorkers(ctx context.Context, cancel context.CancelFunc, workers ...lanDiscoverWorker) (*LANDiscoverResult, error) {
+	type workerResult struct {
+		result *LANDiscoverResult
+		err    error
+	}
+	results := make(chan workerResult, len(workers))
+	for _, worker := range workers {
+		worker := worker
+		go func() {
+			result, err := worker()
+			results <- workerResult{result: result, err: err}
+		}()
+	}
+
+	defer cancel()
+	for range workers {
+		select {
+		case outcome := <-results:
+			if outcome.err != nil {
+				return nil, outcome.err
+			}
+			if outcome.result != nil {
+				return outcome.result, nil
+			}
+		case <-ctx.Done():
+			return nil, fmt.Errorf("LAN discovery timeout")
+		}
+	}
+	return nil, fmt.Errorf("LAN discovery failed")
+}
+
 func lanDiscover(ctx context.Context, sessionKey, transportPref string, timeout time.Duration, passive bool, logWriter io.Writer) (*LANDiscoverResult, error) {
+	return lanDiscoverWithPortAllocator(ctx, sessionKey, transportPref, timeout, passive, logWriter, GetFreePort)
+}
+
+func lanDiscoverWithPortAllocator(
+	ctx context.Context,
+	sessionKey, transportPref string,
+	timeout time.Duration,
+	passive bool,
+	logWriter io.Writer,
+	allocate func() (int, error),
+) (*LANDiscoverResult, error) {
 	logger := misc.NewLog(logWriter, "[LAN] ", log.LstdFlags|log.Lmsgprefix)
 	key := lanDeriveKey(sessionKey)
 	sid := lanDeriveSessionID(sessionKey)
 	sf := newSelfFilter()
+	punchPorts := newLanPunchPortSelector(allocate, logger)
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
-	punchPort, err := GetFreePort()
-	if err != nil {
-		return nil, fmt.Errorf("alloc port: %v", err)
-	}
 
 	mc, err := newLanMcast(logger)
 	if err != nil {
@@ -419,21 +511,13 @@ func lanDiscover(ctx context.Context, sessionKey, transportPref string, timeout 
 	}
 	defer mc.Close()
 
-	logger.Printf("Multicast %s:%d, %d ifaces, punchPort=%d\n",
-		LANMulticastIP, LANMulticastPort, len(mc.ifaces), punchPort)
+	logger.Printf("Multicast %s:%d, %d ifaces\n", LANMulticastIP, LANMulticastPort, len(mc.ifaces))
 	logger.Printf("Interfaces: %s\n", mc.ifaceSummary())
 
 	// 启动分发器
 	disp := newLanDispatcher()
 	go disp.run(ctx, mc, key)
 
-	type dr struct {
-		r   *LANDiscoverResult
-		err error
-	}
-	ch := make(chan dr, 2)
-
-	const workers = 2
 	beaconInterval := lanActiveBeaconInterval
 	initiatorRole := "Initiator"
 	if passive {
@@ -441,37 +525,14 @@ func lanDiscover(ctx context.Context, sessionKey, transportPref string, timeout 
 		initiatorRole = "Passive"
 		logger.Printf("Mode: passive low-frequency beacon every %s\n", lanPassiveBeaconInterval)
 	}
-	go func() {
-		r, e := lanInitiatorWithInterval(ctx, mc, disp, key, sid, transportPref, punchPort, sf, logger, beaconInterval, initiatorRole)
-		ch <- dr{r, e}
-	}()
-	go func() {
-		r, e := lanResponder(ctx, mc, disp, key, sid, transportPref, punchPort, sf, logger)
-		ch <- dr{r, e}
-	}()
-
-	var lastErr error
-	for i := 0; i < workers; i++ {
-		select {
-		case d := <-ch:
-			if d.err == nil && d.r != nil {
-				cancel()
-				return d.r, nil
-			}
-			if d.err != nil {
-				lastErr = d.err
-			}
-		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, lastErr
-			}
-			return nil, fmt.Errorf("LAN discovery timeout")
-		}
-	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return nil, fmt.Errorf("LAN discovery failed")
+	return runLANDiscoverWorkers(ctx, cancel,
+		func() (*LANDiscoverResult, error) {
+			return lanInitiatorWithInterval(ctx, mc, disp, key, sid, transportPref, punchPorts, sf, logger, beaconInterval, initiatorRole)
+		},
+		func() (*LANDiscoverResult, error) {
+			return lanResponder(ctx, mc, disp, key, sid, transportPref, punchPorts, sf, logger)
+		},
+	)
 }
 
 // ============================================================================
@@ -484,7 +545,7 @@ func lanDiscover(ctx context.Context, sessionKey, transportPref string, timeout 
 
 func lanInitiatorWithInterval(
 	ctx context.Context, mc *lanMcast, disp *lanDispatcher,
-	key []byte, sid, tp string, punchPort int,
+	key []byte, sid, tp string, punchPorts *lanPunchPortSelector,
 	sf *lanSelfFilter, logger *log.Logger,
 	beaconInterval time.Duration, roleName string,
 ) (*LANDiscoverResult, error) {
@@ -541,6 +602,11 @@ GotResponse:
 
 	localIP, _ := bestLocalIPForRemote(resp.IP)
 	finalTP := negotiateTransport(tp, resp.Transport)
+	// 通过认证后才分配 punch port（lazy）：避免无对端时空占端口。
+	punchPort, err := punchPorts.Get()
+	if err != nil {
+		return nil, err
+	}
 	logger.Printf("%s: got response from %s:%d, localIP=%s\n", roleName, resp.IP, resp.Port, localIP)
 
 	// ── Phase 2: 发 Confirm + 等 Ack ──
@@ -599,7 +665,7 @@ GotResponse:
 
 func lanResponder(
 	ctx context.Context, mc *lanMcast, disp *lanDispatcher,
-	key []byte, sid, tp string, punchPort int,
+	key []byte, sid, tp string, punchPorts *lanPunchPortSelector,
 	sf *lanSelfFilter, logger *log.Logger,
 ) (*LANDiscoverResult, error) {
 
@@ -631,6 +697,11 @@ func lanResponder(
 				continue
 			}
 			beaconSrc = pkt.src
+		}
+		// 通过认证后才分配 punch port（lazy）：避免无对端时空占端口。
+		punchPort, err := punchPorts.Get()
+		if err != nil {
+			return nil, err
 		}
 
 		logger.Printf("Responder: beacon from %s, bestLocal=%s\n", remoteIP, localIP)

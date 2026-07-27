@@ -1,11 +1,17 @@
 package easyp2p
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -86,6 +92,112 @@ func TestSelfFilter(t *testing.T) {
 	if f.IsSelf("b") { t.Fatal("b") }
 }
 
+func TestLanPunchPortSelectorIsLazyAndShared(t *testing.T) {
+	var calls atomic.Int32
+	var output bytes.Buffer
+	selector := newLanPunchPortSelector(func() (int, error) {
+		calls.Add(1)
+		return 42042, nil
+	}, log.New(&output, "[LAN] ", 0))
+
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("allocator called during construction: %d", got)
+	}
+
+	const workers = 32
+	ports := make(chan int, workers)
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			port, err := selector.Get()
+			ports <- port
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(ports)
+	close(errs)
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("allocator calls = %d, want 1", got)
+	}
+	for port := range ports {
+		if port != 42042 {
+			t.Fatalf("port = %d, want 42042", port)
+		}
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Get returned error: %v", err)
+		}
+	}
+	if got := strings.Count(output.String(), "Selected punchPort=42042 after authenticated peer discovery"); got != 1 {
+		t.Fatalf("selection log count = %d, output = %q", got, output.String())
+	}
+}
+
+func TestLanPunchPortSelectorSharesAllocationError(t *testing.T) {
+	sentinel := errors.New("no test port")
+	var calls atomic.Int32
+	selector := newLanPunchPortSelector(func() (int, error) {
+		calls.Add(1)
+		return 0, sentinel
+	}, log.New(&bytes.Buffer{}, "", 0))
+
+	for i := 0; i < 2; i++ {
+		port, err := selector.Get()
+		if port != 0 {
+			t.Fatalf("port = %d, want 0", port)
+		}
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("error = %v, want wrapped sentinel", err)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("allocator calls = %d, want 1", got)
+	}
+}
+
+// TestLANDiscoverDefersPunchPortSelectionUntilPeer 验证 lazy port：
+// 没有通过认证的对端时绝不调用 allocator（gonc 095cda2）。
+// 不依赖 81b38ac 的 lanMessenger/selectLocalIP 测试基建。
+func TestLANDiscoverDefersPunchPortSelectionUntilPeer(t *testing.T) {
+	for _, passive := range []bool{false, true} {
+		passive := passive
+		t.Run(fmt.Sprintf("passive=%t", passive), func(t *testing.T) {
+			var calls atomic.Int32
+			var output bytes.Buffer
+			ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
+			defer cancel()
+
+			_, err := lanDiscoverWithPortAllocator(
+				ctx,
+				fmt.Sprintf("deferred-port-%t-%d", passive, time.Now().UnixNano()),
+				"",
+				time.Second,
+				passive,
+				&output,
+				func() (int, error) {
+					calls.Add(1)
+					return 42042, nil
+				},
+			)
+			if err == nil {
+				t.Fatal("discovery without a peer unexpectedly succeeded")
+			}
+			if got := calls.Load(); got != 0 {
+				t.Fatalf("allocator called without an authenticated peer: %d", got)
+			}
+			if strings.Contains(output.String(), "punchPort=") {
+				t.Fatalf("initial logs claim a selected punch port: %q", output.String())
+			}
+		})
+	}
+}
+
 func TestBestLocalIP(t *testing.T) {
 	ip, err := bestLocalIPForRemote("192.168.1.1")
 	if err != nil { t.Skipf("no route: %v", err) }
@@ -111,6 +223,35 @@ func TestMulticastSendRecv(t *testing.T) {
 	if err != nil { t.Fatalf("recv: %v", err) }
 	if string(buf[:n]) != string(testMsg) { t.Fatalf("got %q", buf[:n]) }
 	t.Log("OK")
+}
+
+// TestMulticastUsesSystemInterfaceWhenEnumerationFails 验证 6614609：
+// 枚举 net.Interfaces 失败时，fallback 到系统默认多播接口。
+func TestMulticastUsesSystemInterfaceWhenEnumerationFails(t *testing.T) {
+	enumErr := fmt.Errorf("route ip+net: netlinkrib: permission denied")
+	mc, err := newLanMcastWithInterfaces(func() ([]net.Interface, error) {
+		return nil, enumErr
+	})
+	if err != nil {
+		t.Fatalf("multicast: %v", err)
+	}
+	defer mc.Close()
+
+	testMsg := []byte("hello-default-mcast")
+	mc.broadcast(testMsg)
+	if err := mc.rawConn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1024)
+	for {
+		n, _, _, err := mc.conn.ReadFrom(buf)
+		if err != nil {
+			t.Fatalf("receive through system multicast interface: %v", err)
+		}
+		if string(buf[:n]) == string(testMsg) {
+			break
+		}
+	}
 }
 
 func TestDispatcher(t *testing.T) {
