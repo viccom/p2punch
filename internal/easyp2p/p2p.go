@@ -1688,6 +1688,74 @@ func Mqtt_P2P_Round_Sync(ctx context.Context, sessionUid string, sessCtx *P2PSes
 	return nil
 }
 
+// tcpActiveDialDelay 返回被动端在开始主动拨号前的等待时间。
+// 客户端、同 LAN 以及 LANProbeOnly 都无需 stagger（双方已同步或无需协调）。
+func tcpActiveDialDelay(isClient, inSameLAN, lanProbeOnly bool) time.Duration {
+	if isClient || inSameLAN || lanProbeOnly {
+		return 0
+	}
+	return 2 * time.Second
+}
+
+// tcpUnsynchronizedSameLANRetryInterval 是未同步同 LAN 场景下直拨失败后的重试间隔。
+const tcpUnsynchronizedSameLANRetryInterval = 250 * time.Millisecond
+
+// tcpPunchAckSelector 在所有握手候选中只挑选一个，且仅在 confirm 成功后才提交。
+// 与 sync.Once 的区别：confirm 失败时不标记 selected，下一个候选仍可被挑选。
+type tcpPunchAckSelector struct {
+	mu       sync.Mutex
+	selected bool
+}
+
+func (s *tcpPunchAckSelector) trySelect(confirm func() error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.selected {
+		return false, nil
+	}
+	if confirm != nil {
+		if err := confirm(); err != nil {
+			return false, err
+		}
+	}
+	s.selected = true
+	return true, nil
+}
+
+// tcpPunchAckWriteError 据 written/expected/writeErr 综合判定 ACK 写入是否成功。
+func tcpPunchAckWriteError(written, expected int, writeErr error) error {
+	if written == expected {
+		return nil
+	}
+	if writeErr != nil {
+		return writeErr
+	}
+	return io.ErrShortWrite
+}
+
+// tcpValidateThenHandshake 先校验对端再握手；校验失败立即短路，避免对未授权连接做任何握手。
+func tcpValidateThenHandshake(validate, handshake func() error) error {
+	if err := validate(); err != nil {
+		return err
+	}
+	return handshake()
+}
+
+// tcpTraversalTimeout 决定本轮 TCP 打洞的总超时。
+//   - LANProbeOnly：5s（只等 LAN 探测）
+//   - 未同步同 LAN（Easy_P2P_LAN 入口 round==0）：8s（留出 unsynchronized 重试窗口）
+//   - 其它（MQTT 已同步的多路径打洞）：25s
+func tcpTraversalTimeout(round int, inSameLAN, lanProbeOnly bool) time.Duration {
+	if lanProbeOnly {
+		return 5 * time.Second
+	}
+	if round == 0 && inSameLAN {
+		return 8 * time.Second
+	}
+	return 25 * time.Second
+}
+
 func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string, p2pInfo *P2PAddressInfo, sessCtx *P2PSessionContext, round int, logWriter io.Writer) (net.Conn, bool, error) {
 	var isClient bool
 	var err error
@@ -1715,6 +1783,10 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 	// [新增] 判断是否启用 LAN 直连探测
 	lanProbeEnabled := shouldTryLANProbe(inSameLAN, round, p2pInfo) || p2pInfo.LANProbeOnly
+	activeDialDelay := tcpActiveDialDelay(isClient, inSameLAN, p2pInfo.LANProbeOnly)
+	// unsynchronizedSameLAN: Easy_P2P_LAN 入口（round==0）下的同 LAN 直拨，
+	// 组播握手结束但 TCP listener 可能尚未 bind，故失败需要重试。
+	unsynchronizedSameLAN := round == 0 && inSameLAN
 
 	randomSrcPort := false
 	randomDstPort := false
@@ -1784,7 +1856,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		p2pInfo.RemoteNAT = remoteAddr
 	}
 
-	timeoutMax := 25
+	timeoutMax := tcpTraversalTimeout(round, inSameLAN, p2pInfo.LANProbeOnly)
 	timeoutPerconn := 6
 	// Setup context and channels
 	parentCtx := ctx
@@ -1806,7 +1878,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		}
 	}
 	punchAckPayload := []byte(deriveKeyForPayload(sessionUid, false))
-	var punchAckOnce sync.Once
+	var punchAckSelector tcpPunchAckSelector
 	var commitOnce sync.Once
 
 	// Start listener
@@ -1825,11 +1897,6 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		}
 	}
 
-	// [新增] LANProbeOnly 模式下缩短超时
-	if lanProbeEnabled && p2pInfo.LANProbeOnly {
-		timeoutMax = 5
-	}
-
 	// Print connection info
 	p2pInfoPrint(logWriter, p2pInfo)
 	// [新增] 日志显示 LAN 探测状态
@@ -1843,12 +1910,10 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	fmt.Fprintf(logWriter, "  - %-14s: %s (reason: %s)\n", "Best Route", remoteAddr, routeReason)
 	if isClient {
 		fmt.Fprintf(logWriter, "  - %-14s: connect start immediately\n", "Active Mode")
+	} else if activeDialDelay == 0 {
+		fmt.Fprintf(logWriter, "  - %-14s: connect start immediately\n", "Passive Mode")
 	} else {
-		if p2pInfo.LANProbeOnly {
-			fmt.Fprintf(logWriter, "  - %-14s: connect start immediately\n", "Passive Mode")
-		} else {
-			fmt.Fprintf(logWriter, "  - %-14s: connect start after 2s\n", "Passive Mode")
-		}
+		fmt.Fprintf(logWriter, "  - %-14s: connect start after %s\n", "Passive Mode", activeDialDelay)
 	}
 
 	tryCommit := func(conn net.Conn, tag string) bool {
@@ -1876,7 +1941,6 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 			handshakeTimeout      = 5 * time.Second
 			handshakePollInterval = 250 * time.Millisecond
 		)
-		var success bool
 		buf := make([]byte, len(punchAckPayload))
 		if isClient {
 			//所有C主动发送Ack
@@ -1895,17 +1959,13 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				return fmt.Errorf("connection(%s) got invalid punchAckPayload", tag)
 			}
 
-			//正常来说，只有一个S会回复，这里用punchAckOnce只允许一个C成功。
-			punchAckOnce.Do(func() {
-				success = true
-			})
-			if !success {
+			// 正常来说，只有一个S会回复；只允许一个收到回复的C成功。
+			selected, _ := punchAckSelector.trySelect(nil)
+			if !selected {
 				return fmt.Errorf("connection(%s) not selected", tag)
 			}
 		} else {
 			// S端尝试接收C, 然后从收到ACK的连接里只挑选一个回复ACK。确保只有一个C收到ACK，其他C都会关闭连接。
-			errS := fmt.Errorf("connection(%s) not selected", tag)
-
 			n, readErr := netx.ReadFullWithContext(attemptCtx, conn, buf, handshakeTimeout, handshakePollInterval)
 			if readErr != nil {
 				return fmt.Errorf("connection(%s) failed to read: %w", tag, readErr)
@@ -1914,16 +1974,18 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 				return fmt.Errorf("connection(%s) got invalid punchAckPayload", tag)
 			}
 
-			punchAckOnce.Do(func() {
-				_, writeErr := netx.WriteFullWithContext(attemptCtx, conn, punchAckPayload, handshakeTimeout, handshakePollInterval)
-				if writeErr != nil {
-					errS = fmt.Errorf("connection(%s) failed to write: %w", tag, writeErr)
-					return
+			selected, selectErr := punchAckSelector.trySelect(func() error {
+				written, writeErr := netx.WriteFullWithContext(attemptCtx, conn, punchAckPayload, handshakeTimeout, handshakePollInterval)
+				if confirmErr := tcpPunchAckWriteError(written, len(punchAckPayload), writeErr); confirmErr != nil {
+					return fmt.Errorf("connection(%s) failed to write: %w", tag, confirmErr)
 				}
-				success = true
+				return nil
 			})
-			if !success {
-				return errS
+			if selectErr != nil {
+				return selectErr
+			}
+			if !selected {
+				return fmt.Errorf("connection(%s) not selected", tag)
 			}
 		}
 
@@ -1932,42 +1994,60 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 
 	// Start accepting connections in goroutine
 	doAccept := func() {
-		deadline := time.Now().Add(time.Duration(timeoutMax) * time.Second)
+		deadline := time.Now().Add(timeoutMax)
 		listener.(*net.TCPListener).SetDeadline(deadline)
-		conn, err := listener.Accept()
-		if err != nil {
-			reportErr(err)
-			return
-		}
-
-		err = doHandshake(conn, isClient, "accept")
-		if err != nil {
-			conn.Close()
-			reportErr(err)
-			return
-		}
-
-		// Verify the connection is from expected peer
-		peerIP, _, err := net.SplitHostPort(conn.RemoteAddr().String())
-		remoteLANIP := extractIP(p2pInfo.RemoteLAN)
-		if err == nil && (peerIP == remoteIP ||
-			(sameNAT && similarLAN && IsSameLAN(peerIP, remoteIP)) ||
-			(sameNAT && remoteLANIP != "" && peerIP == remoteLANIP) ||
-			(lanProbeEnabled && (peerIP == remoteLANIP || IsSameLAN(peerIP, localAddr.IP.String())))) {
-			tryCommit(conn, "accept")
-		} else {
-			conn.Close()
-			if err == nil {
-				err = fmt.Errorf("unexpected peer connection from %s", peerIP)
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				if attemptCtx.Err() != nil {
+					return
+				}
+				if netErr, ok := acceptErr.(net.Error); ok && netErr.Timeout() {
+					return
+				}
+				reportErr(acceptErr)
+				return
 			}
-			reportErr(err)
+
+			candidateErr := tcpValidateThenHandshake(
+				func() error {
+					peerIP, _, splitErr := net.SplitHostPort(conn.RemoteAddr().String())
+					if splitErr != nil {
+						return splitErr
+					}
+					remoteLANIP := extractIP(p2pInfo.RemoteLAN)
+					if peerIP == remoteIP ||
+						(sameNAT && similarLAN && IsSameLAN(peerIP, remoteIP)) ||
+						(sameNAT && remoteLANIP != "" && peerIP == remoteLANIP) ||
+						(lanProbeEnabled && (peerIP == remoteLANIP || IsSameLAN(peerIP, localAddr.IP.String()))) {
+						return nil
+					}
+					return fmt.Errorf("unexpected peer connection from %s", peerIP)
+				},
+				func() error {
+					return doHandshake(conn, isClient, "accept")
+				},
+			)
+			if candidateErr == nil {
+				tryCommit(conn, "accept")
+				return
+			}
+
+			conn.Close()
+			// 同 LAN 下候选瞬时错误（对方 listener 未就绪/重拨）不终结 accept，
+			// 继续接收下一个候选；其它场景直接 reportErr 退出。
+			if inSameLAN {
+				continue
+			}
+			reportErr(candidateErr)
+			return
 		}
 	}
 
 	// Start concurrent dialing
 	doPunching := func() {
-		if !isClient && !p2pInfo.LANProbeOnly {
-			if err := netx.WaitContext(attemptCtx, 2*time.Second); err != nil {
+		if activeDialDelay > 0 {
+			if err := netx.WaitContext(attemptCtx, activeDialDelay); err != nil {
 				return
 			}
 		}
@@ -2046,18 +2126,27 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 		//相同子网的，以及easy对easy的，就尝试一下直接连接
 		triedDirectDial := false
 		if inSameLAN || (p2pInfo.LocalNATType == "easy" && p2pInfo.RemoteNATType == "easy") {
-			select {
-			case <-attemptCtx.Done():
-				return
-			default:
-			}
-			workerChan <- struct{}{}
-			wg.Add(1)
 			fmt.Fprintf(logWriter, "  ↑ Trying direct dial to peer...\n")
-			if tryConnect(remoteAddr, localAddr, true, timeoutPerconn, isClient, "dial") {
-				return
+			for {
+				select {
+				case <-attemptCtx.Done():
+					return
+				case workerChan <- struct{}{}:
+				}
+				wg.Add(1)
+				if tryConnect(remoteAddr, localAddr, true, timeoutPerconn, isClient, "dial") {
+					return
+				}
+				triedDirectDial = true
+				// unsynchronizedSameLAN: 组播握手结束但对方 listener 可能尚未 bind，
+				// 直拨失败时按固定间隔重试，直到 8s timeoutMax 耗尽。
+				if !unsynchronizedSameLAN {
+					break
+				}
+				if err := netx.WaitContext(attemptCtx, tcpUnsynchronizedSameLANRetryInterval); err != nil {
+					return
+				}
 			}
-			triedDirectDial = true
 			if !inSameLAN {
 				if isClient {
 					//easy - easy 失败，可能对方的洞口没开是不可以先碰的
@@ -2157,7 +2246,7 @@ func Auto_P2P_TCP_NAT_Traversal(ctx context.Context, network, sessionUid string,
 	go doPunching()
 
 	// Wait for results
-	timer := time.NewTimer(time.Duration(timeoutMax) * time.Second)
+	timer := time.NewTimer(timeoutMax)
 	defer timer.Stop()
 	select {
 	case connInfo := <-connChan:
