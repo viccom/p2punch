@@ -166,22 +166,17 @@ cd /e/github.com/p2punch && go test ./internal/easyp2p -run TestSameLAN -v
 ```
 Expected: FAIL — 首次 dial 失败后立即放弃，没有 250ms 重试。
 
-- [ ] **Step 3: 最小实现 — 250ms retry 包裹同 LAN dial**
+- [ ] **Step 3: 最小实现 — 照抄上游 round==0 重试（纠偏）**
 
-在 `internal/easyp2p/p2p.go:2028-2042` 同 LAN direct dial 路径：
-```go
-if inSameLAN && !mqttRoundSynced {
-    deadline := time.Now().Add(tcpUnsynchronizedSameLANMaxWindow)
-    for {
-        err := dial()
-        if err == nil || time.Now().After(deadline) { return err }
-        select {
-        case <-ctx.Done(): return ctx.Err()
-        case <-time.After(tcpUnsynchronizedSameLANRetryInterval):
-        }
-    }
-}
-```
+新增 3 helper（**照搬上游命名**，降低未来从 gonc pull 其它 fix 的冲突；CLAUDE.md 规则8）：
+- `tcpActiveDialDelay(isClient, inSameLAN, lanProbeOnly) time.Duration`：`isClient || inSameLAN || lanProbeOnly` → 0；否则 2s（被动端延迟）
+- `tcpUnsynchronizedSameLANRetryInterval = 250 * time.Millisecond`
+- `tcpTraversalTimeout(round, inSameLAN, lanProbeOnly) time.Duration`：LANProbeOnly=5s / `round==0 && inSameLAN`=8s / 其它 25s
+
+在 `Auto_P2P_TCP_NAT_Traversal`（`p2p.go:1769` 起函数体）：
+- 新增标志 `unsynchronizedSameLAN := round == 0 && inSameLAN`（**直接照抄 `round==0`**，与 `!mqttRoundSynced` 等价，理由见 design §3.3 #2 纠偏；`round==0` 入口是 `Easy_P2P_LAN`，p2punch mode_lan 也走此路径）
+- `timeoutMax` 从硬编码 int `25` 改为 `tcpTraversalTimeout(...)` 返回 `time.Duration`；删除 `p2p.go:1811-1813` 旧的 `if lanProbeEnabled && p2pInfo.LANProbeOnly { timeoutMax = 5 }`（吸收进 helper）
+- 同 LAN direct dial 路径（`p2p.go:2028-2042`）单次改为 `for { ... }`：`tryConnect` 失败且 `unsynchronizedSameLAN` 时等 250ms 重试，受 8s timeoutMax 约束；workerChan 占用改 select 非阻塞（`attemptCtx.Done` / `workerChan`）
 
 - [ ] **Step 4: 跑测试，验证 GREEN**
 
@@ -209,73 +204,68 @@ git commit -m "fix(easyp2p): backport gonc 1dda067 + b019749 — same-LAN TCP re
 
 ### Task 3: gonc `957386d` — P2P role 稳定 + LAN probe 优雅
 
+> **⚠️ 纠偏（尽调核实 `git show 957386d`）**：本 commit **不改 SelectRole**、cap 不是 `stable-role`/`lan-probe-retry`、行号非 2015-2024。原 plan 此处多处错误，按原描述"改 SelectRole"执行会**引入** yamux 配对 bug（违反硬约束 3）。实际是 additive 增强：通过 canonical 候选选择让两端拿镜像候选，SelectRole 在镜像输入下自然返回互补角色，**修复**多出口 yamux 撞车。
+
 **Files:**
-- Modify: `internal/easyp2p/p2p.go`（`p2p.go:464-526` candidate 选择；`p2p.go:721` SelectRole；`p2p.go:2015-2024` LANProbeOnly 错误）
+- Modify: `internal/easyp2p/p2p.go`（L460-536 candidate 选择；L1781-1788 `reportErr` 闭包；L400-403 cap 列表 append）
+- Modify: `internal/easyp2p/lan_probe.go`（+2 行：新增 `CapCanonicalLANProbe` 常量）
 - Add: `internal/easyp2p/role_stable_test.go`
 
-**Interfaces:**
-- 新增：`defaultCaps = []string{"stable-role", "lan-probe-retry"}`
-- 在 `PunchingAddressInfo` 加 `Caps []string` 字段（已有，验证是否存在）
-- `SelectRole` 必须基于双向 `Caps` 决定；旧 peer 缺字段时按"双方都支持"假设
+**Interfaces（照搬上游命名，CLAUDE.md 规则8）：**
+- 新增常量 `CapCanonicalLANProbe = "lan-probe-canonical-v2"`（lan_probe.go，紧邻已有 `CapLANProbe`）
+- 新增 struct `lanProbeCandidate struct { info *P2PAddressInfo; localOrder, remoteOrder int }`
+- 新增 func `buildBaseP2PCandidates(...)` —— 原 `Do_autoP2PEx2` 内 75 行嵌套循环抽出，保留**全部**合格 LAN-only 候选（旧版 `lanProbeAdded` 只留首个）
+- 新增 func `canonicalLANProbeCandidateKey(info) string` —— 方向无关 key（`NATType NUL LAN NUL NAT` 字典序），两端算出同一 key
+- 新增 func `selectLANProbeCandidate(candidates, peerSupportsCanonical) *P2PAddressInfo`
+- 新增 const `lanProbeErrorGracePeriod = time.Second` + func `reportTraversalError(ctx, errCh, err, grace)`（ctx 感知宽限上报）
+- **不改** SelectRole(L721)、不改 `PunchingAddressInfo.Caps` 字段(L286 已有)、不改 `LANProbeOnly` 字段
 
-- [ ] **Step 1: 写失败测试 — capability 不对称时不破配对**
+- [ ] **Step 1: 写失败测试 — canonical 镜像 + 旧 peer 兼容**
 
 ```go
 // internal/easyp2p/role_stable_test.go
-package easyp2p
-
-import "testing"
-
-// 模拟两端：peerA 有 Caps，peerB 没有
-// 期望：role 选择仍能成功（兼容旧 peer）；yamux Client/Server 配对不混乱
-func TestRoleStable_CapabilityAsymmetric(t *testing.T) {
-    // 实现后写
-}
+// TestCanonicalLANProbeSelectionKeepsPeerRolesComplementary:
+//   多出口两端地址列表，验证 A 视角与 B 视角 selectLANProbeCandidate 互为镜像，
+//   SelectRole 返回互补角色（一 true 一 false）
+// TestCanonicalLANProbeSelectionFallsBackForOldPeer:
+//   peerSupportsCanonical=false 时按 remoteOrder/localOrder 选（复现旧遍历序）
 ```
 
 - [ ] **Step 2: 跑测试，验证 RED**
 
 ```bash
-cd /e/github.com/p2punch && go test ./internal/easyp2p -run TestRoleStable -v
+cd /e/github.com/p2punch && go test ./internal/easyp2p -run TestCanonical -v
 ```
-Expected: FAIL.
+Expected: FAIL — 新函数 undefined.
 
-- [ ] **Step 3: 最小实现 — canonical candidate + capability-aware role**
+- [ ] **Step 3: 最小实现 — candidate canonical 选择（核心，修复 yamux 撞车）**
 
-在 `p2p.go:464-526` candidate 构造后追加 canonical 选择：
-```go
-// 取 peer 双方共享的 candidate：localAddrs ∩ remoteAddrs 取 metric 最低
-canonical := pickCanonicalCandidate(localCandidates, remoteCandidates)
-if canonical == nil { return errNoCommonCandidate }
-```
-
-在 `p2p.go:721` SelectRole 加 capability 检查：
-```go
-// 双方都声明 stable-role 时，按 metric 字典序定角色
-// 否则回退到现有 isClient 路径
-if bothCaps("stable-role") { role = compareByMetric(local, remote) } else { role = info.IsClient }
-```
+- `lan_probe.go` 新增 `CapCanonicalLANProbe` 常量
+- `p2p.go` L400-403 cap 列表 append `CapCanonicalLANProbe`
+- `p2p.go` L460-536：原嵌套循环替换为 `buildBaseP2PCandidates` + `selectLANProbeCandidate` + append；L464 加 `peerSupportsCanonicalLANProbe := hasCap(remotePayload.Caps, CapCanonicalLANProbe)`
 
 - [ ] **Step 4: 跑测试，验证 GREEN**
 
 Expected: PASS.
 
-- [ ] **Step 5: 移植 LANProbeOnly 错误路径**
+- [ ] **Step 5: 移植 LANProbeOnly 错误宽限（独立于 Step 3，可推迟）**
 
-`p2p.go:2015-2024` 改：首次主动失败不立即 `reportErr`；给 listener 8s 接收窗口。
+- 新增 `lanProbeErrorGracePeriod = 1s` + `reportTraversalError(ctx, errCh, err, grace)`
+- `Auto_P2P_TCP_NAT_Traversal` 内 L1781-1788：`reportErr` 闭包改为调 `reportTraversalError(attemptCtx, errChan, err, errorGrace)`；LANProbeOnly 模式 `errorGrace = lanProbeErrorGracePeriod`，普通 `errorGrace = 0`
+- 注意：宽限只延迟 errChan 上报，**不延长**既有 5s 总超时
 
 - [ ] **Step 6: 跑全量测试**
 
 ```bash
 cd /e/github.com/p2punch && go test -race ./internal/easyp2p ./internal/engine
 ```
-Expected: ok.
+Expected: ok. 硬约束 3（yamux 配对）不破——SelectRole 未动，canonical 反修复多出口撞车。
 
 - [ ] **Step 7: 提交**
 
 ```bash
-cd /e/github.com/p2punch && git add internal/easyp2p/p2p.go internal/easyp2p/role_stable_test.go
-git commit -m "fix(easyp2p): backport gonc 957386d — stabilize P2P role sync and LAN probe"
+cd /e/github.com/p2punch && git add internal/easyp2p/p2p.go internal/easyp2p/lan_probe.go internal/easyp2p/role_stable_test.go
+git commit -m "fix(easyp2p): backport gonc 957386d — canonical LAN probe candidate (fix multi-exit yamux role clash) + LAN probe error grace"
 ```
 
 ---

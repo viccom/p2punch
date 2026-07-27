@@ -9,7 +9,7 @@
 
 ## 1. 背景
 
-`p2punch` 在 commit `5f5851b` 从 [gonc](https://github.com/threatexpert/p2p-gonc) fork 了 `easyp2p`/`netx`/`secure` 三包。此后 gonc main 又合入 ~50 个新提交。`p2punch` 在 fork 基础上做了大量应用层改造（新增 `v6_direct.go` / `relay_keyx.go`，5 模式编排，yamux 统一后端），与上游分叉明显：
+`p2punch` 在 commit `5f5851b`（2026-07-21）从 [gonc](https://github.com/threatexpert/p2p-gonc) fork 了 `easyp2p`/`netx`/`secure` 三包。**fork point = gonc `c366478`（fix: make P2P cancellation and handoff reliable）**——经行数（p2p.go 2497/2498、lan.go 782/782、mqtt 599/599）+ 代码特征（fork 不含 `DetectNATAddressInfoContext`/lazy port/`JoinGroup(nil`）双重验证。gonc 的 author date 因历史 rebase 不可靠（如 396c266 标注 07-17 但实际在 c366478 之后），以代码内容为准。`p2punch` 在 fork 基础上做了大量应用层改造（新增 `v6_direct.go` / `relay_keyx.go`，5 模式编排，yamux 统一后端），与上游分叉明显：
 
 ```
                     gonc main    p2punch fork   diff
@@ -89,9 +89,9 @@ netx/UDPSession.go   ~600        ~700         1294
 
 #### 2. `1dda067` — 同 LAN TCP unsynchronized 重试
 
-- **移植点**：`internal/easyp2p/p2p.go:2028-2042`（同 LAN direct dial 单次）
-- **关键适配**：p2punch 在 `p2p.go:886-888` 提前 `round += 1`，所以上游"round == 0"判定不能机械照抄。新条件：`if attempts < 1 && inSameLAN && !mqttRoundSynced { retry after 250ms, max 8s window }`
-- **测试**：mock mqtt 不做 sync 的场景，验证 dial 至少重试 1 次
+- **移植点**：`internal/easyp2p/p2p.go:2028-2042`（同 LAN direct dial 单次）+ 新增 3 helper（`tcpActiveDialDelay`/`tcpUnsynchronizedSameLANRetryInterval=250ms`/`tcpTraversalTimeout`）
+- **关键适配（纠偏）**：`round == 0` **可直接照抄**。`round==0` 的真正入口是 `Easy_P2P_LAN`（直接传 0，p2punch `mode_lan.go:18` 也走此路径）；`p2p.go:886-888` 的 `round += 1` 是 fork point c366478 本身就有（非 p2punch 偏差），只作用于 `Easy_P2P_MP` 主入口（round≥1，MQTT 已同步）。`!mqttRoundSynced` 与 `round==0` 语义等价（p2p.go:1803-1808 `if round > 0 { Mqtt_P2P_Round_Sync }`），但照抄 `round==0` 更贴合上游、未来 merge 更顺（CLAUDE.md 规则8）。原 spec "不能机械照抄" 判断不准确。
+- **测试**：gonc 配套 `p2p_tcp_delay_test.go`（unsynchronized 重试场景），p2punch 已有 `runTCPTraversal` helper 可复用
 
 #### 3. `b019749` — 同 LAN TCP candidate 保持可重试
 
@@ -101,13 +101,21 @@ netx/UDPSession.go   ~600        ~700         1294
 
 #### 4. `957386d` — P2P role 稳定 + LAN probe
 
-- **移植点**：`internal/easyp2p/p2p.go:464-526` (candidate 选择) + `p2p.go:721` (SelectRole) + `p2p.go:2015-2024` (LANProbeOnly 错误路径)
+> **⚠️ 重要纠偏（尽调核实 `git show 957386d`）**：本 commit **不改 `SelectRole`**（L721 逐字节不变），新增 cap 也不是 `stable-role`/`lan-probe-retry`。原 spec 此处 4 处描述错误，按原描述"改 SelectRole 为 metric 字典序"执行会**引入** yamux 配对 bug（违反硬约束 3）。实际是增强（additive），非重构。
+
+- **移植点**：
+  - `internal/easyp2p/p2p.go:460-536`（candidate 选择：原 75 行嵌套循环抽出为 `buildBaseP2PCandidates` + `selectLANProbeCandidate`，保留**全部**合格 LAN-only 候选）
+  - `internal/easyp2p/p2p.go:1781-1788`（`reportErr` 闭包改为 `reportTraversalError` + LANProbeOnly 1s grace）
+  - `internal/easyp2p/lan_probe.go`（+2 行：新增 `CapCanonicalLANProbe = "lan-probe-canonical-v2"` 常量）
+  - **不改** `SelectRole`(L721)、不改 `shouldTryLANProbe`、不改 `LANProbeOnly` 字段
 - **关键改动**：
-  - candidate canonical 选择（取所有 peer 共享子网最低 metric 的 address，而非首个）
-  - capability 协商（`myInfoForExchange.Caps` 已在 p2p.go:397 之后；扩展为 `{"stable-role","lan-probe-retry"}` 列表）
-  - LAN probe 首次失败不立即上报，等 listener 接收稍晚入站
-- **不变量保护**：必须保留 p2p.go:397 的 `Caps` 字段；capability 必须双向读取，不只声明
-- **测试**：两端 capability 列表对称场景 + 不对称场景（旧 peer 忽略未知 capability）
+  - candidate canonical 选择：方向无关 key `canonicalLANProbeCandidateKey`（`NATType NUL LAN NUL NAT` 字典序），两端选出**镜像候选**；旧 peer（无 cap）按 `remoteOrder/localOrder` 复现旧遍历序，兼容降级
+  - capability 协商：**单一 cap** `lan-probe-canonical-v2`；`peerSupportsCanonicalLANProbe := hasCap(remotePayload.Caps, CapCanonicalLANProbe)` 传入 `selectLANProbeCandidate`
+  - LANProbeOnly 错误宽限：`lanProbeErrorGracePeriod = 1s`，出站 dial 失败后给入站 listener 最多 1s 窗口赢回；普通候选 grace=0 行为不变
+- **role 修复机理（间接，关键）**：canonical 选择让两端拿镜像候选 → `SelectRole` 的 `strings.Compare(LocalLAN+LocalNAT, RemoteLAN+RemoteNAT)` 在镜像输入下自然返回互补角色 → **修复多出口 yamux 角色撞车**。SelectRole 本身不动，硬约束 3 不破反修。
+- **独立可移植**：不依赖 396c266/1dda067/b019749（不同函数/代码块）；符号依赖（`P2PAddressInfo`/`CompareP2PAddresses`/`SelectRole`/`bothPrivateLAN` 等）p2punch 全部已有
+- **与自研正交**：v6 用 engine 层地址字典序定角色（不经 `Do_autoP2PEx2`），v4-relay 用 `relay_keyx.go` 独立路径；LANProbeOnly 仅影响 tcp-v4
+- **测试**：`p2p_candidate_test.go`（canonical 镜像 + 旧 peer 兼容）+ `p2p_context_test.go`（LANProbeOnly grace 端到端）+ `p2p_tcp_delay_test.go`（`reportTraversalError` grace/ctx 单测）；测试 helper（`reserveTCPAddrPair`/`runTCPTraversal` 等）若 p2punch 缺失则该用例可跳过并标注，核心修复不依赖测试存在
 
 #### 5. `095cda2` — LAN punch 端口 lazy 选择
 
