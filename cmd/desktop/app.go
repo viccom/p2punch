@@ -17,6 +17,7 @@ import (
 	"p2punch/internal/misc"
 	"p2punch/internal/session"
 	"p2punch/internal/tunnel"
+	"p2punch/internal/version"
 )
 
 // App 是 wails 绑定给前端的根对象。所有公开方法自动生成 TS 绑定。
@@ -64,6 +65,12 @@ func (a *App) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return Status{State: a.status, Transport: a.transport, Mode: a.mode, Local: a.local, Remote: a.remote}
+}
+
+// Version 返回当前版本字符串（含 githash + builddate），用于 UI 显示。
+// 桌面不自升级，仅展示（CLI 才有自升级）。
+func (a *App) Version() string {
+	return version.VersionString()
 }
 
 // currentSession 在持锁下返回当前 session（可能 nil）。

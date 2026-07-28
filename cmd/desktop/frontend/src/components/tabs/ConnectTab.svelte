@@ -5,6 +5,7 @@
   import { connect, disconnect, loadConfig, saveConnectConfig } from '../../lib/api'
   import { showToast } from '../../lib/toast'
   import { loadHistory, recordHistory, removeHistory } from '../../lib/roomHistory'
+  import { Version } from '../../../wailsjs/go/main/App'
 
   // 与 internal/engine/dep.go 的 DefaultModes / validModes 保持一致（顺序即默认链）
   // 与 internal/engine AllModes / DefaultModes 一致（前后端命名统一，无别名映射）
@@ -14,8 +15,12 @@
   let note = '', history = []
   let err = '', busy = false
   let selected = new Set()
+  let appVersion = ''
 
   onMount(async () => {
+    try {
+      appVersion = await Version()
+    } catch (e) { appVersion = '' }
     try {
       const cfg = await loadConfig()
       room = cfg.room || ''; modes = cfg.modes || ''
@@ -126,7 +131,9 @@
 </script>
 
 <div class="card">
-  <h2>Connect to Peer</h2>
+  <h2>Connect to Peer
+    {#if appVersion}<span class="text-xs text-gray-400 font-normal ml-2">v{appVersion}</span>{/if}
+  </h2>
   <p>通过公共 MQTT broker + STUN 建立 P2P 直连（零基础设施），设置自动保存。</p>
   <div class="form-group">
     <label>Room</label>
