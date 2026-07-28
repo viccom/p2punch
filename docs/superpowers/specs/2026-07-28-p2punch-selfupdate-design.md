@@ -167,6 +167,8 @@ GO_LDFLAGS="-s -w -X p2punch/internal/version.Version=$VERSION -X p2punch/intern
 
 # 新增 publish 子命令（接受命令行第一个参数 dispatch，如 bash docs/build-cli.sh publish）：
 #   - 三架构交叉编译到 build/p2punchd_linux_{arm64,amd64,arm}
+#     （实施时扩展为全平台，对标 moleAgent Makefile：linux/windows/darwin × amd64/arm64/armv7，
+#      产物 build/p2punchd-{os}-{arch_tag}[.exe]，latest.json key 为 {os}/{arch_tag}）
 #   - sha256sum + stat -c%s 每个
 #   - 生成 build/latest.json（bash 拼接 JSON，或 python3 -m json.tool 校验）
 #   - scp build/p2punchd_* build/latest.json 到 UPLOAD_DIR

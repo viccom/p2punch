@@ -125,11 +125,15 @@ DELETE /api/tunnels/{i}   删除
 POST /api/message         发送文本
 POST /api/speedtest       发起测速
 POST /api/sendfile        发送文件（multipart）
+GET  /api/version         版本 + runtime 信息
+GET  /api/update/check    检查新版本（dev build 禁用）
+POST /api/update          ⚠️ 触发自升级（异步下载+sha256+替换+重启，会断开活跃 P2P 连接）
+GET  /api/update/progress 升级进度快照
 ```
 
 完整字段定义见 `docs/superpowers/specs/2026-07-22-p2punch-cli-design.md`。
 
-⚠️ **安全**：daemon 监听 `0.0.0.0:port` **无认证**。仅限可信内网（盒子在 NAT 后）。公网暴露需前置认证网关（nginx + token）。
+⚠️ **安全**：daemon 监听 `0.0.0.0:port` **无认证**。仅限可信内网（盒子在 NAT 后）。公网暴露需前置认证网关（nginx + token）。特别地，`POST /api/update` 可**远程触发二进制替换 + 进程重启**（断开活跃 P2P 连接）——切勿将该端点暴露到不可信网络；远程运维升级优先 SSH 本地执行 `p2punchd -self-update`。自升级本身有 sha256 校验 + HTTPS（默认源）+ 受控升级服务器三重兜底，但 `P2PUNCH_UPDATE_URL` 可被 env 覆盖为 http，生产勿误配。
 
 ## 客户端功能详解（桌面版）
 

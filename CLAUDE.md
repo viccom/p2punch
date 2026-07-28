@@ -83,8 +83,11 @@ cd cmd/desktop && wails dev       # 开发模式（热重载）
 # 本机
 ( cd cmd/cli/frontend && npm install && npm run build )
 go build -o p2punchd ./cmd/cli
-# 三架构交叉编译（产物在 _release/）
-bash docs/build-cli.sh
+# 交叉编译 + 发布：
+#   build（默认）：linux 三架构（盒子场景），产物 build/p2punchd-linux-*
+#   publish：全平台（linux/windows/darwin × amd64/arm64/armv7，对标 moleAgent Makefile）+ 生成 latest.json + scp 上传升级服务器
+bash docs/build-cli.sh            # build
+bash docs/build-cli.sh publish    # publish 全平台到升级服务器（px:/lhcos-data/appupdater/p2punch → https://fs.px.metme.top/app/p2punch）
 ```
 
 ### 2.3 relaysrv（v4-relay 兜底服务器，部署在公网 VPS）
@@ -284,6 +287,14 @@ ChatTab 文本消息 / FilesTab 文件传输（拖拽）/ SpeedTab 测速 / Tunn
 - 任何 `go build` 错误：禁止在交付中宣称"构建完成"
 - 任何"应该是这样"的猜测：必须先验证再写进交付
 - 任何被跳过的相关测试：在交付里显式标注"已跳过 X，原因 Y"
+
+### 6.5 自升级端点的部署安全
+
+- CLI daemon 的 `POST /api/update` 可远程触发**二进制替换 + 进程重启**（断开活跃 P2P 连接）；`-api` 默认 `:45580` 监听所有接口且无鉴权（既有架构，与 `/api/connect`、`/api/sendfile` 等一致）
+- 切勿将 daemon 直接暴露到公网 / 不可信网络；仅限可信内网（盒子在 NAT 后），公网访问必须前置认证网关（nginx + token）
+- 远程运维升级优先走 SSH 本地执行 `p2punchd -self-update`，而非 REST `POST /api/update`
+- 自升级安全性由 sha256 校验 + HTTPS（默认源）+ 受控升级服务器（`UPDATE_BASE`）三重兜底；但 `P2PUNCH_UPDATE_URL` 可被 env 覆盖为 http，生产环境勿误配
+- 整体的 REST 鉴权（含 update 端点 token 化）是独立议题，不在自升级功能范围内；本轮仅文档警示，不改监听/鉴权代码
 
 ---
 
