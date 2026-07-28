@@ -132,7 +132,7 @@
 
 <div class="card">
   <h2>Connect to Peer
-    {#if appVersion}<span class="text-xs text-gray-400 font-normal ml-2">v{appVersion}</span>{/if}
+    {#if appVersion}<span class="text-xs text-gray-400 font-normal ml-2">{appVersion}</span>{/if}
   </h2>
   <p>通过公共 MQTT broker + STUN 建立 P2P 直连（零基础设施），设置自动保存。</p>
   <div class="form-group">

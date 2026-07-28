@@ -39,6 +39,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("daemon: %v", err)
 	}
+	// 清理上次自升级残留的 .old 备份：Windows 上运行进程锁定旧 .old，升级时无法删除，
+	// go-selfupdater 要求启动时调 CleanupStaleBackup 清除（Linux/macOS 升级时已即时清）。
+	if exe, err := os.Executable(); err == nil {
+		_ = selfupdate.CleanupStaleBackup(exe + ".old")
+	}
 	d.AutoConnect()
 	d.ServeHTTP()
 

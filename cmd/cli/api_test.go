@@ -62,6 +62,34 @@ func TestHandleStatusDisconnected(t *testing.T) {
 	}
 }
 
+func TestHandleVersion(t *testing.T) {
+	// /api/version 返回 GetSystemInfo（version + runtime 字段），让 internal/version 不再是死代码。
+	d := newTestDaemon(t)
+	rec := do(t, d, http.MethodGet, "/api/version", nil)
+	if rec.Code != 200 {
+		t.Fatalf("status code = %d, want 200", rec.Code)
+	}
+	var v map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+		t.Fatalf("unmarshal: %v body=%q", err, rec.Body.String())
+	}
+	// GetSystemInfo 总会填 version（至少 "dev"）+ binary_path + cpu_num
+	if v["version"] == nil {
+		t.Errorf("missing version field: %v", v)
+	}
+	if v["binary_path"] == nil {
+		t.Errorf("missing binary_path field: %v", v)
+	}
+}
+
+func TestHandleVersion_MethodNotAllowed(t *testing.T) {
+	d := newTestDaemon(t)
+	rec := do(t, d, http.MethodPost, "/api/version", nil)
+	if rec.Code != 405 {
+		t.Errorf("POST /api/version: code = %d, want 405", rec.Code)
+	}
+}
+
 func TestHandleConnectValidation(t *testing.T) {
 	// 短 room → 400，不启动重连 goroutine
 	d := newTestDaemon(t)

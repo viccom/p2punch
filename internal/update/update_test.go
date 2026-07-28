@@ -49,10 +49,22 @@ func TestGetUpdater_DevBuildReturnsNil(t *testing.T) {
 	}
 }
 
+// resetUpdateMgr 清理全局单例 updater，防测试间缓存污染（F1）。
+// dev 判定已前置到 getUpdater，但 NonDev 测试创建的 updater 仍会残留于 updateMgr，
+// 影响后续若新增的依赖干净状态的测试——故每个改动 version 的测试都 defer 清理。
+func resetUpdateMgr() {
+	updateMgr.mu.Lock()
+	updateMgr.updater = nil
+	updateMgr.mu.Unlock()
+}
+
 func TestGetUpdater_NonDevReturnsSingleton(t *testing.T) {
 	orig := version.Version
 	version.Version = "v1.0.0"
-	defer func() { version.Version = orig }()
+	defer func() {
+		version.Version = orig
+		resetUpdateMgr()
+	}()
 
 	u1 := getUpdater()
 	u2 := getUpdater()

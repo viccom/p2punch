@@ -19,6 +19,8 @@ import (
 const defaultUpdateURL = "https://fs.px.metme.top/app/p2punch/latest.json"
 
 // UpdateURL 返回当前升级源 URL；P2PUNCH_UPDATE_URL 环境变量优先（用于 staging / e2e）。
+// 注意：URL 在 updater singleton 首次创建时固定（见 getUpdater 缓存），daemon 运行中
+// 改 env 不会重建 updater——如需切换升级源请重启进程。
 func UpdateURL() string {
 	if u := os.Getenv("P2PUNCH_UPDATE_URL"); u != "" {
 		return u
@@ -35,14 +37,18 @@ type updateManager struct {
 var updateMgr = &updateManager{}
 
 // getUpdater 返回单例 *selfupdate.Updater；dev build（version="dev" 或空）返 nil。
+//
+// dev 判定必须前置（在 nil 缓存检查之外）：否则一旦被某次非 dev 调用缓存了 updater，
+// 后续 dev 调用会因 updateMgr.updater != nil 直接返回缓存、绕过 dev 禁用，转而发起
+// 真实 Check() 网络请求（测试污染、生产语义错误）。
 func getUpdater() *selfupdate.Updater {
+	ver := version.Version
+	if ver == "" || ver == "dev" {
+		return nil
+	}
 	updateMgr.mu.Lock()
 	defer updateMgr.mu.Unlock()
 	if updateMgr.updater == nil {
-		ver := version.Version
-		if ver == "" || ver == "dev" {
-			return nil
-		}
 		src := selfupdate.NewHTTPSource(UpdateURL())
 		updateMgr.updater = selfupdate.New(src, ver,
 			selfupdate.WithLogger(func(format string, args ...any) {

@@ -14,6 +14,7 @@ import (
 	"p2punch/internal/session"
 	"p2punch/internal/tunnel"
 	"p2punch/internal/update"
+	"p2punch/internal/version"
 )
 
 // registerAPI 注册所有 /api/* 路由到 mux（ServeHTTP 负责静态前端托管，不在此）。
@@ -43,6 +44,18 @@ func (d *Daemon) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/update/check", update.HandleCheckUpdate)
 	mux.HandleFunc("/api/update", update.HandleSelfUpdate)
 	mux.HandleFunc("/api/update/progress", update.HandleUpdateProgress)
+
+	// 版本 + runtime 信息（运维展示；让 internal/version.GetSystemInfo 有用途）
+	mux.HandleFunc("/api/version", d.handleVersion)
+}
+
+// handleVersion GET /api/version —— 返回当前版本 + runtime 信息（对标桌面 App.Version）。
+func (d *Daemon) handleVersion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, version.GetSystemInfo(), http.StatusOK)
 }
 
 func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
