@@ -121,8 +121,8 @@ github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6Kllzaw
 github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyCJ6HpOuEn7z0Csc=
 github.com/valyala/fasttemplate v1.2.2 h1:lxLXG0uE3Qnshl9QyaK6XJxMXlQZELvChBOCmQD0Loo=
 github.com/valyala/fasttemplate v1.2.2/go.mod h1:KHLXt3tVN2HBp8eijSv/kGJopbvo7S+qRAEEKiv+SiQ=
-github.com/viccom/go-selfupdater v0.0.0-20260519015723-18c3e4632e06 h1:Nj8xuSX2yzKESfyVM3iIK2tLog34n8EwAeVlON4uMpo=
-github.com/viccom/go-selfupdater v0.0.0-20260519015723-18c3e4632e06/go.mod h1:Z/6aDCeNcrBdk7ezPQCQ1E4+GbsxVvGKPIfnjHWmRFY=
+github.com/viccom/go-selfupdater v0.1.0 h1:IiYaYQHV5+03OKQvWz5qakdeaEgDMciNRcbeSDuPXWE=
+github.com/viccom/go-selfupdater v0.1.0/go.mod h1:Z/6aDCeNcrBdk7ezPQCQ1E4+GbsxVvGKPIfnjHWmRFY=
 github.com/wailsapp/go-webview2 v1.0.22 h1:YT61F5lj+GGaat5OB96Aa3b4QA+mybD0Ggq6NZijQ58=
 github.com/wailsapp/go-webview2 v1.0.22/go.mod h1:qJmWAmAmaniuKGZPWwne+uor3AHMB5PFhqiK0Bbj8kc=
 github.com/wailsapp/mimetype v1.4.1 h1:pQN9ycO7uo4vsUUuPeHEYoUkLVkaRntMnHJxVwYhwHs=

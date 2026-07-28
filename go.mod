@@ -9,7 +9,7 @@ require (
 	github.com/pion/dtls/v3 v3.1.5
 	github.com/pion/stun/v3 v3.1.6
 	github.com/pkg/errors v0.9.1
-	github.com/viccom/go-selfupdater v0.0.0-20260519015723-18c3e4632e06
+	github.com/viccom/go-selfupdater v0.1.0
 	github.com/wailsapp/wails/v2 v2.13.0
 	github.com/xtaci/kcp-go/v5 v5.6.72
 	golang.org/x/crypto v0.53.0
