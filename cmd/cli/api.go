@@ -13,6 +13,7 @@ import (
 	"p2punch/internal/misc"
 	"p2punch/internal/session"
 	"p2punch/internal/tunnel"
+	"p2punch/internal/update"
 )
 
 // registerAPI 注册所有 /api/* 路由到 mux（ServeHTTP 负责静态前端托管，不在此）。
@@ -37,6 +38,11 @@ func (d *Daemon) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/message", d.handleSendMessage)
 	mux.HandleFunc("/api/speedtest", d.handleSpeedtest)
 	mux.HandleFunc("/api/sendfile", d.handleSendFile)
+
+	// 自升级（dev build 自动禁用）
+	mux.HandleFunc("/api/update/check", update.HandleCheckUpdate)
+	mux.HandleFunc("/api/update", update.HandleSelfUpdate)
+	mux.HandleFunc("/api/update/progress", update.HandleUpdateProgress)
 }
 
 func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {

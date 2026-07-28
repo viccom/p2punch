@@ -2,11 +2,18 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
+
+	selfupdate "github.com/viccom/go-selfupdater"
+
+	"p2punch/internal/update"
+	"p2punch/internal/version"
 )
 
 func main() {
@@ -15,7 +22,18 @@ func main() {
 	room := flag.String("room", "", "覆盖配置 room")
 	modes := flag.String("modes", "", "覆盖配置 modes（逗号分隔）")
 	relay := flag.String("relay", "", "relay server host:port（v4-relay mode 用）")
+	checkUpdate := flag.Bool("check-update", false, "检查是否有新版本（不升级），打印后退出")
+	selfUpdate := flag.Bool("self-update", false, "检查新版本并升级，下载后重启")
 	flag.Parse()
+
+	if *checkUpdate {
+		handleCheckUpdateCLI()
+		return
+	}
+	if *selfUpdate {
+		handleSelfUpdateCLI()
+		return
+	}
 
 	d, err := NewDaemon(*api, *configPath, *room, *modes, *relay)
 	if err != nil {
@@ -38,4 +56,56 @@ func defaultConfigPath() string {
 		return filepath.Join(os.Getenv("HOME"), ".config", "p2punch", "cli.json")
 	}
 	return filepath.Join(dir, "p2punch", "cli.json")
+}
+
+func handleCheckUpdateCLI() {
+	if version.Version == "" || version.Version == "dev" {
+		fmt.Fprintln(os.Stderr, "Error: cannot check update for dev build")
+		os.Exit(1)
+	}
+	src := selfupdate.NewHTTPSource(update.UpdateURL())
+	u := selfupdate.New(src, version.Version)
+	release, err := u.Check()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if release == nil {
+		fmt.Printf("p2punchd %s is up to date (%s/%s)\n",
+			version.Version, runtime.GOOS, runtime.GOARCH)
+		return
+	}
+	fmt.Printf("Update available: %s → %s\n", version.Version, release.Version)
+	if asset, err := release.AssetForCurrentPlatform(); err == nil {
+		fmt.Printf("  URL:    %s\n  SHA256: %s\n  Size:   %d bytes\n",
+			asset.URL, asset.SHA256, asset.Size)
+	}
+	fmt.Println("\nRun with -self-update to upgrade.")
+}
+
+func handleSelfUpdateCLI() {
+	if version.Version == "" || version.Version == "dev" {
+		fmt.Fprintln(os.Stderr, "Error: cannot update dev build")
+		os.Exit(1)
+	}
+	src := selfupdate.NewHTTPSource(update.UpdateURL())
+	u := selfupdate.New(src, version.Version,
+		selfupdate.WithLogger(func(format string, args ...any) {
+			fmt.Printf(format+"\n", args...)
+		}),
+	)
+	release, err := u.Check()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if release == nil {
+		fmt.Printf("p2punchd %s is already up to date.\n", version.Version)
+		return
+	}
+	fmt.Printf("Updating %s → %s ...\n", version.Version, release.Version)
+	if err := u.UpdateAndRestart(release); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 }
