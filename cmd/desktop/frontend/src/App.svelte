@@ -5,6 +5,7 @@
   import { disconnect } from './lib/api'
   import { showToast } from './lib/toast'
   import { OnFileDrop } from '../wailsjs/runtime/runtime'
+  import { Version } from '../wailsjs/go/main/App'
   import ConnectTab from './components/tabs/ConnectTab.svelte'
   import ChatTab from './components/tabs/ChatTab.svelte'
   import FilesTab from './components/tabs/FilesTab.svelte'
@@ -12,7 +13,10 @@
   import TunnelsTab from './components/tabs/TunnelsTab.svelte'
 
   let activeTab = 'connect'
+  let appVersion = ''
   onMount(startEventListeners)
+  // 应用级版本（本机 desktop.exe），显示在顶部 h1 最右侧；非对端版本
+  onMount(async () => { try { appVersion = await Version() } catch (e) {} })
 
   const tabs = [
     { id: 'connect', label: 'Connect' },
@@ -63,7 +67,7 @@
 </script>
 
 <header>
-  <h1>🚀 NAT Traversal P2P <span>Desktop</span></h1>
+  <h1>🚀 NAT Traversal P2P <span>Desktop</span> <span class="app-version">{appVersion}</span></h1>
   <div class="status-bar">
     <div class="status-dot {dotClass}"></div>
     <div class="status-text">{statusText}</div>

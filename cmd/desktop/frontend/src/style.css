@@ -8,6 +8,7 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
 header{padding:20px 24px 0}
 header h1{font-size:20px;font-weight:600;display:flex;align-items:center;gap:10px}
 header h1 span{font-size:14px;font-weight:400;color:var(--muted)}
+header h1 .app-version{margin-left:auto;font-size:12px;font-weight:400;color:var(--muted)}
 .status-bar{display:flex;align-items:center;gap:12px;padding:12px 24px;margin-top:8px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
 .status-dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex-shrink:0}
 .status-dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}
