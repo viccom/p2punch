@@ -34,11 +34,14 @@ cd cmd/desktop && wails dev        # 开发模式（热重载）
 ### CLI daemon（多架构交叉编译）
 
 ```bash
-# 全部三架构（推荐：包含 CLI、relay、desktop 三个二进制）
-bash build.sh                       # 产物在 _release/
+# 一键构建（cli + relay + desktop），产物在 build/
+bash build.sh
 
-# 仅 CLI daemon（Linux × {arm64,amd64,arm}）
-bash docs/build-cli.sh              # 产物在 build/p2punchd_linux_{arm64,amd64,arm}
+# 单独构建：bash build.sh [cli|relay|desktop]（cli 含版本注入，供自升级）
+bash build.sh cli                   # 产物在 build/p2punchd-*
+
+# 发布 CLI 到升级服务器（全平台 + latest.json + scp）
+bash build.sh publish               # → https://fs.px.metme.top/app/p2punch
 
 # 本机
 ( cd cmd/cli/frontend && npm install && npm run build )

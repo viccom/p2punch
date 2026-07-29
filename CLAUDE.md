@@ -83,11 +83,11 @@ cd cmd/desktop && wails dev       # 开发模式（热重载）
 # 本机
 ( cd cmd/cli/frontend && npm install && npm run build )
 go build -o p2punchd ./cmd/cli
-# 交叉编译 + 发布：
-#   build（默认）：linux 三架构（盒子场景），产物 build/p2punchd-linux-*
-#   publish：全平台（linux/windows/darwin × amd64/arm64/armv7，对标 moleAgent Makefile）+ 生成 latest.json + scp 上传升级服务器
-bash docs/build-cli.sh            # build
-bash docs/build-cli.sh publish    # publish 全平台到升级服务器（px:/lhcos-data/appupdater/p2punch → https://fs.px.metme.top/app/p2punch）
+# 一键构建（统一入口 bash build.sh [all|cli|relay|desktop|publish]，产物 build/）：
+#   cli      CLI daemon（windows×{amd64,arm64} + linux×{amd64,arm64,armv7}，版本注入）
+#   publish  CLI 全平台（linux/windows/darwin × amd64/arm64/armv7）+ latest.json + scp 上传升级服务器
+bash build.sh cli                 # 构建 CLI（产物 build/p2punchd-*）
+bash build.sh publish             # publish 全平台到升级服务器（px:/lhcos-data/appupdater/p2punch → https://fs.px.metme.top/app/p2punch）
 ```
 
 ### 2.3 relaysrv（v4-relay 兜底服务器，部署在公网 VPS）
