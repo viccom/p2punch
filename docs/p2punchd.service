@@ -1,0 +1,14 @@
+[Unit]
+Description=p2punch daemon (P2P)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/p2punchd -api :8080 -config /etc/p2punch/cli.json
+Restart=on-failure
+RestartSec=10
+# 运行用户/配置目录按需调整
+
+[Install]
+WantedBy=multi-user.target

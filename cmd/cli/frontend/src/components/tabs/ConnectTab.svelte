@@ -1,0 +1,114 @@
+<script>
+  import { get } from 'svelte/store'
+  import { onMount } from 'svelte'
+  import { modeLogs, status } from '../../lib/stores'
+  import { connect, disconnect, loadConfig, saveConnectConfig } from '../../lib/api'
+  import { showToast } from '../../lib/toast'
+
+  // 与 internal/engine/dep.go 的 DefaultModes / validModes 保持一致（顺序即默认链）
+  // 与 internal/engine AllModes / DefaultModes 一致（前后端命名统一，无别名映射）
+  const MODE_LIST = ['lan', 'tcp-v6', 'udp-v6', 'udp-v4', 'tcp-v4', 'v4-relay']
+
+  let room = '', modes = '', stun = '', mqttBrokers = '', relay = ''
+  let err = '', busy = false
+  let selected = new Set()
+
+  onMount(async () => {
+    try {
+      const cfg = await loadConfig()
+      room = cfg.room || ''; modes = cfg.modes || ''
+      stun = cfg.stun || ''; mqttBrokers = cfg.mqttBrokers || ''
+      relay = cfg.relayServer || ''
+      // 回填多选状态：只认合法 udp-* 名。旧 quic-* 配置不映射（前后端命名一致），
+      // 用户重新点 chip 即可，保存后 modes 自然更新为 udp-*。
+      selected = new Set(modes.split(',').map(s => s.trim()).filter(s => MODE_LIST.includes(s)))
+    } catch (e) {}
+  })
+
+  // chip 选中结果按固定顺序写回 modes 输入框（输入框仍可手动编辑覆盖）
+  function syncModes() {
+    modes = MODE_LIST.filter(m => selected.has(m)).join(',')
+  }
+  function toggleMode(m) {
+    const next = new Set(selected)
+    if (next.has(m)) next.delete(m); else next.add(m)
+    selected = next
+    syncModes()
+  }
+
+  async function doConnect() {
+    err = ''
+    // room 由后端 effective 决定（-room 或本机 ID），前端不可改、不传（需求 1）。
+    busy = true
+    try {
+      await connect({ modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
+      await saveConnectConfig({ modes, stun, mqttBrokers, relayServer: relay, listenPort: 0 })
+    } catch (e) { err = String(e) }
+    finally { busy = false }
+  }
+
+  async function doDisconnect() {
+    err = ''
+    try { await disconnect() } catch (e) { err = String(e) }
+  }
+
+  // connecting/connected 期间显示 Disconnect（可随时中止，不再被卡在循环里）
+  $: active = $status.state === 'connecting' || $status.state === 'connected'
+
+  function clearLogs() { modeLogs.set([]) }
+  async function copyLogs() {
+    // 浏览器为 http://localhost:8080（daemon），仍属 secure context，Clipboard API 可用。
+    // 用 toast 反馈结果（成功/失败），不污染表单 err 显示位。
+    const logs = get(modeLogs)
+    try {
+      await navigator.clipboard.writeText(logs.join('\n'))
+      showToast(`已复制 ${logs.length} 行日志`)
+    } catch (e) { showToast('复制失败: ' + e) }
+  }
+</script>
+
+<div class="card">
+  <h2>Connect to Peer</h2>
+  <p>通过公共 MQTT broker + STUN 建立 P2P 直连（零基础设施），设置自动保存。</p>
+  <div class="form-group">
+    <label>Room（本机 ID 派生，由 -room 启动参数修改）</label>
+    <input value={room} readonly title="room 由本机 ID 或 -room 参数决定，前端不可修改">
+  </div>
+  <div class="form-group" style="margin-top:12px">
+    <label>Modes（点击选择，空 = 默认链 lan,tcp-v6,udp-v6,udp-v4）</label>
+    <div class="mode-chips">
+      {#each MODE_LIST as m}
+        <button type="button" class="mode-chip" class:active={selected.has(m)} on:click={() => toggleMode(m)}>{m}</button>
+      {/each}
+    </div>
+    <input bind:value={modes} placeholder="lan,tcp-v6" style="margin-top:6px">
+  </div>
+  <div class="form-row" style="margin-top:12px">
+    <div class="form-group" style="flex:2"><label>STUN（逗号分隔，空 = 默认公共列表）</label><input bind:value={stun} placeholder="stun.cloudflare.com:3478"></div>
+    <div class="form-group" style="flex:2"><label>MQTT Brokers（逗号分隔，空 = 默认公共列表）</label><input bind:value={mqttBrokers} placeholder="broker.hivemq.com:1883"></div>
+  </div>
+  <div class="form-group" style="margin-top:12px">
+    <label>Relay Server（v4-relay 用，空 = 禁用中转兜底）</label>
+    <input bind:value={relay} placeholder="relay.example.com:9999">
+  </div>
+  <div class="form-actions">
+    {#if active}
+      <button class="btn danger" on:click={doDisconnect}>Disconnect</button>
+    {:else}
+      <button class="btn primary" on:click={doConnect} disabled={busy}>
+        {busy ? 'Connecting…' : 'Connect'}
+      </button>
+    {/if}
+  </div>
+  {#if err}<div class="msg err">{err}</div>{/if}
+  <div class="log-header">
+    <span class="log-title">日志 ({$modeLogs.length})</span>
+    <div class="log-actions">
+      <button class="btn btn-sm" type="button" on:click={copyLogs} disabled={!$modeLogs.length} title="复制全部日志到剪贴板">📋 复制</button>
+      <button class="btn btn-sm" type="button" on:click={clearLogs} disabled={!$modeLogs.length} title="清空日志">🗑 清空</button>
+    </div>
+  </div>
+  <div class="log-box">
+    {#each $modeLogs as line}<div class="line">{line}</div>{/each}
+  </div>
+</div>

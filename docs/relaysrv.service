@@ -1,0 +1,16 @@
+[Unit]
+Description=p2punch relay server (v4-relay fallback)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/relaysrv -relay :9999 -stun :3478 -admin 127.0.0.1:9998
+Restart=on-failure
+RestartSec=10
+# relaysrv 提升 fd 上限（raiseFDLimit），建议放宽 LimitNOFILE 以匹配 FDTarget=65535。
+# 每 relay session = 2 conn，高并发场景按需调整。
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
