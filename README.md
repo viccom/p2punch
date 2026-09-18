@@ -184,7 +184,7 @@ ssh root@vps 'systemctl daemon-reload && systemctl enable --now relaysrv'
 
 ## 技术方案
 
-打洞核心 fork [gonc](https://github.com/threatexpert/p2p-gonc)（MIT）的 `easyp2p`+`netx`+`secure`（MQTT 信令 / 多 STUN 并发 / NAT 分类 / 低 TTL 打洞 / 生日悖论 / DTLS+KCP 加密协商）。应用层（session / tunnel / room）参考 nattraversal 设计。
+打洞核心 fork [gonc](https://github.com/threatexpert/gonc)（MIT）的 `easyp2p`+`netx`+`secure`（MQTT 信令 / 多 STUN 并发 / NAT 分类 / 低 TTL 打洞 / 生日悖论 / DTLS+KCP 加密协商）。应用层（session / tunnel / room）参考 nattraversal 设计。
 
 默认公共设施（均可配置替换）：
 
