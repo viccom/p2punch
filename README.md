@@ -184,7 +184,7 @@ ssh root@vps 'systemctl daemon-reload && systemctl enable --now relaysrv'
 
 ## 技术方案
 
-打洞核心 fork [gonc](https://github.com/threatexpert/p2p-gonc)（MIT）的 `easyp2p`+`netx`+`secure`（MQTT 信令 / 多 STUN 并发 / NAT 分类 / 低 TTL 打洞 / 生日悖论 / DTLS+KCP 加密协商）。应用层（session / tunnel / room）参考 nattraversal 设计。
+打洞核心 fork [gonc](https://github.com/threatexpert/gonc)（MIT）的 `easyp2p`+`netx`+`secure`（MQTT 信令 / 多 STUN 并发 / NAT 分类 / 低 TTL 打洞 / 生日悖论 / DTLS+KCP 加密协商）。应用层（session / tunnel / room）参考 nattraversal 设计。
 
 默认公共设施（均可配置替换）：
 
@@ -209,11 +209,11 @@ ssh root@vps 'systemctl daemon-reload && systemctl enable --now relaysrv'
 
 | 项目 | 定位 |
 |---|---|
-| [nattraversal](https://github.com/threatexpert/nattraversal) | 自建 signal+relay 的基础 P2P 库（已冻结；p2punch 仅参考其 desktop 功能） |
+| nattraversal | 自建 signal+relay 的基础 P2P 库（已冻结；p2punch 仅参考其 desktop 功能） |
 | p2p-mesh-platform | 带控制平面 / 用户认证 / mesh 的平台 |
 | **p2punch** | **零基础设施纯客户端 P2P 桌面工具（本项目）** |
 
 ## 致谢
 
-- [gonc](https://github.com/threatexpert/p2p-gonc) (MIT) — 打洞与加密协商核心
+- [gonc](https://github.com/threatexpert/gonc) (MIT) — 打洞与加密协商核心
 - nattraversal — 应用层（session / tunnel）设计参考
